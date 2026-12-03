@@ -1803,6 +1803,109 @@ class AvvalloPassoProcedura(models.Model):
         return f"{self.passo} — {self.dipendente} ({self.get_stato_display()})"
 
 
+class RichiestaAvvalloOreExtra(models.Model):
+    """
+    Richiesta opzionale di avvallo di un Responsabile per l'inserimento di ore extra
+    dal pannello 'Modifica Ore Giornaliere' (Report Cedolini Paghe).
+    Le ore vengono registrate in TimeTracking solo dopo l'avvallo (o modifica+avvallo).
+    """
+    STATO_CHOICES = [
+        ('IN_ATTESA', '⏳ In attesa di avvallo'),
+        ('APPROVATA', '✅ Avvallata'),
+        ('MODIFICATA_E_APPROVATA', '✏️ Modificata e avvallata'),
+        ('RIFIUTATA', '❌ Rifiutata'),
+        ('ANNULLATA', '🚫 Annullata'),
+    ]
+
+    dipendente = models.ForeignKey(
+        Dipendente,
+        on_delete=models.CASCADE,
+        related_name='richieste_avvallo_ore_extra',
+        verbose_name="Dipendente",
+    )
+    cliente = models.ForeignKey(
+        Cliente,
+        on_delete=models.CASCADE,
+        related_name='richieste_avvallo_ore_extra',
+        verbose_name="Cantiere / Cliente",
+    )
+    data = models.DateField(verbose_name="Data Lavoro Extra")
+    ore_richieste = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        verbose_name="Ore Richieste",
+    )
+    ore_approvate = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        verbose_name="Ore Approvate",
+    )
+    note = models.TextField(blank=True, verbose_name="Motivazione / Note")
+    convalida_subito = models.BooleanField(
+        default=True,
+        verbose_name="Convalida automaticamente all'avvallo",
+    )
+    responsabile = models.ForeignKey(
+        Dipendente,
+        on_delete=models.CASCADE,
+        related_name='avvalli_ore_extra_ricevuti',
+        verbose_name="Responsabile Avvallante",
+    )
+    richiesto_da = models.ForeignKey(
+        Dipendente,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='avvalli_ore_extra_richiesti',
+        verbose_name="Richiesto da (Operatore)",
+    )
+    richiesto_da_nome = models.CharField(
+        max_length=150,
+        blank=True,
+        verbose_name="Richiesto da (Nome)",
+    )
+    stato = models.CharField(
+        max_length=30,
+        choices=STATO_CHOICES,
+        default='IN_ATTESA',
+        verbose_name="Stato Avvallo",
+    )
+    nota_responsabile = models.TextField(blank=True, verbose_name="Nota del Responsabile")
+    timetracking = models.ForeignKey(
+        TimeTracking,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='richieste_avvallo_origine',
+        verbose_name="Registrazione Ore Creata",
+    )
+    notifica_telegram_inviata = models.BooleanField(
+        default=False,
+        verbose_name="Notifica Telegram Inviata",
+    )
+    letto_da_richiedente = models.BooleanField(
+        default=False,
+        verbose_name="Esito visto dal richiedente",
+    )
+    data_richiesta = models.DateTimeField(auto_now_add=True, verbose_name="Richiesto il")
+    data_risposta = models.DateTimeField(null=True, blank=True, verbose_name="Risposto il")
+
+    class Meta:
+        verbose_name = "Richiesta Avvallo Ore Extra"
+        verbose_name_plural = "Richieste Avvallo Ore Extra"
+        ordering = ['-data_richiesta', '-id']
+        indexes = [
+            models.Index(fields=['dipendente', 'data'], name='core_avv_ore_dip_data_idx'),
+            models.Index(fields=['responsabile', 'stato'], name='core_avv_ore_resp_st_idx'),
+            models.Index(fields=['stato', 'data'], name='core_avv_ore_st_data_idx'),
+        ]
+
+    def __str__(self):
+        return f"{self.dipendente} — {self.data} ({self.ore_richieste}h) [{self.get_stato_display()}]"
+
+
 def ensure_default_procedure():
     """
     Assicura che le procedure predefinite (es. 'Disdetta di un contratto' coi suoi 6 passaggi)

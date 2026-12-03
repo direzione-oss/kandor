@@ -15,7 +15,7 @@ from django.shortcuts import render
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 
-from .models import Cliente, Dipendente, TimeTracking, ModificaCedolino, to_decimal, Assenza, Turno, AssegnazioneTurno
+from .models import Cliente, Dipendente, TimeTracking, ModificaCedolino, to_decimal, Assenza, Turno, AssegnazioneTurno, RichiestaAvvalloOreExtra
 from .utils_ore import parse_ore_input, format_ore_hhmm, format_ore_estese
 from .paghe_service import (
     MESI_NOMI,
@@ -1094,6 +1094,51 @@ def dettaglio_ore_giorno_ajax(request):
     clienti_qs = Cliente.objects.all().order_by('ragione_sociale')
     clienti_list = [{'id': c.id, 'nome': c.ragione_sociale} for c in clienti_qs]
 
+    # Responsabili selezionabili per avvallo ore extra
+    from .services import get_responsabili_avvallo_ore_extra
+    responsabili_qs = get_responsabili_avvallo_ore_extra()
+    responsabili_list = [
+        {
+            'id': r.id,
+            'nome': f"{r.cognome} {r.nome}".strip(),
+            'nome_breve': f"{r.nome} {r.cognome}".strip(),
+            'ha_telegram': bool((r.telegram_chat_id or '').strip()),
+        }
+        for r in responsabili_qs
+    ]
+
+    # Richieste di avvallo ore extra presenti in questa data per questo dipendente
+    avvalli_qs = (
+        RichiestaAvvalloOreExtra.objects.filter(
+            dipendente=dipendente,
+            data=data_giorno,
+        )
+        .exclude(stato='ANNULLATA')
+        .select_related('cliente', 'responsabile', 'richiesto_da')
+        .order_by('-id')
+    )
+    avvalli_list = []
+    for avv in avvalli_qs:
+        ore_eff = avv.ore_approvate if avv.ore_approvate is not None else avv.ore_richieste
+        avvalli_list.append({
+            'id': avv.id,
+            'cliente_id': avv.cliente_id,
+            'cliente_nome': avv.cliente.ragione_sociale if avv.cliente else 'Senza Cliente',
+            'ore_richieste': float(avv.ore_richieste),
+            'ore_richieste_hhmm': format_ore_hhmm(avv.ore_richieste),
+            'ore_approvate': float(avv.ore_approvate) if avv.ore_approvate is not None else None,
+            'ore_approvate_hhmm': format_ore_hhmm(ore_eff),
+            'note': avv.note or '',
+            'nota_responsabile': avv.nota_responsabile or '',
+            'responsabile_id': avv.responsabile_id,
+            'responsabile_nome': f"{avv.responsabile.nome} {avv.responsabile.cognome}" if avv.responsabile else '',
+            'stato': avv.stato,
+            'stato_display': avv.get_stato_display(),
+            'notifica_telegram_inviata': bool(avv.notifica_telegram_inviata),
+            'data_richiesta': timezone.localtime(avv.data_richiesta).strftime('%d/%m/%Y %H:%M') if avv.data_richiesta else '',
+            'data_risposta': timezone.localtime(avv.data_risposta).strftime('%d/%m/%Y %H:%M') if avv.data_risposta else '',
+        })
+
     giorni_nomi = ['Lunedì', 'Martedì', 'Mercoledì', 'Giovedì', 'Venerdì', 'Sabato', 'Domenica']
     giorno_sett = giorni_nomi[data_giorno.weekday()]
 
@@ -1108,6 +1153,8 @@ def dettaglio_ore_giorno_ajax(request):
         'records': records,
         'assenze': assenze_list,
         'clienti': clienti_list,
+        'responsabili': responsabili_list,
+        'avvalli_ore_extra': avvalli_list,
     })
 
 
@@ -1119,7 +1166,8 @@ def salva_ore_giorno_ajax(request):
     Supporta:
     - Modifica di ore, validazione e note per i record TimeTracking esistenti della data.
     - Eliminazione di record esistenti (se ore <= 0 o elimina=True).
-    - Creazione di un nuovo record di ore per la data (Turno + AssegnazioneTurno + TimeTracking).
+    - Creazione di un nuovo record di ore per la data (Turno + AssegnazioneTurno + TimeTracking)
+      oppure, se selezionato un responsabile di avvallo, invio della richiesta di avvallo via Telegram.
     """
     if request.method != 'POST':
         return JsonResponse({'success': False, 'error': 'Metodo POST richiesto.'}, status=405)
@@ -1141,6 +1189,58 @@ def salva_ore_giorno_ajax(request):
 
         records_mod = data.get('records', [])
         nuovo_rec = data.get('nuovo_record')
+
+        from .services import (
+            crea_timetracking_da_ore_extra,
+            get_operatore_portale,
+            invia_notifica_telegram_avvallo_ore_extra,
+        )
+
+        richiesta_avvallo_creata = None
+
+        # Pre-validazione della richiesta di avvallo ore extra (se specificato un responsabile)
+        responsabile_avv = None
+        ore_nuove_dec = None
+        cliente_nuovo = None
+        nota_nuova = ''
+        is_val_nuova = True
+
+        if nuovo_rec and isinstance(nuovo_rec, dict):
+            resp_id_raw = str(nuovo_rec.get('responsabile_avvallo_id') or '').strip()
+            ore_nuove_raw = nuovo_rec.get('ore')
+            if ore_nuove_raw is not None and str(ore_nuove_raw).strip() != '':
+                try:
+                    ore_nuove_dec = parse_ore_input(ore_nuove_raw)
+                except ValueError:
+                    ore_nuove_dec = None
+
+            if resp_id_raw:
+                if ore_nuove_dec is None or ore_nuove_dec <= 0 or float(ore_nuove_dec) > 24:
+                    return JsonResponse({
+                        'success': False,
+                        'error': 'Inserisci un numero di ore valido (> 0 e <= 24) prima di inviare la richiesta di avvallo.'
+                    }, status=400)
+                if not resp_id_raw.isdigit():
+                    return JsonResponse({'success': False, 'error': 'Responsabile selezionato non valido.'}, status=400)
+                responsabile_avv = Dipendente.objects.filter(pk=int(resp_id_raw)).exclude(stato='INATTIVO').first()
+                if not responsabile_avv:
+                    return JsonResponse({'success': False, 'error': 'Responsabile per avvallo non trovato o non attivo.'}, status=404)
+
+            if ore_nuove_dec is not None and ore_nuove_dec > 0:
+                cliente_id = nuovo_rec.get('cliente_id')
+                if cliente_id and str(cliente_id).isdigit():
+                    cliente_nuovo = Cliente.objects.filter(pk=int(cliente_id)).first()
+                if not cliente_nuovo:
+                    last_tt = TimeTracking.objects.filter(dipendente=dipendente, assegnazione__cliente__isnull=False).order_by('-id').first()
+                    if last_tt and last_tt.assegnazione and last_tt.assegnazione.cliente:
+                        cliente_nuovo = last_tt.assegnazione.cliente
+                    else:
+                        cliente_nuovo = Cliente.objects.all().order_by('ragione_sociale').first()
+                if not cliente_nuovo:
+                    return JsonResponse({'success': False, 'error': 'Nessun cliente/cantiere disponibile.'}, status=400)
+
+                is_val_nuova = bool(nuovo_rec.get('is_validated', True))
+                nota_nuova = (nuovo_rec.get('note') or '').strip()
 
         with transaction.atomic():
             # 1. Aggiorna o elimina record esistenti
@@ -1171,7 +1271,7 @@ def salva_ore_giorno_ajax(request):
                             tt.delete()
                             continue
                         tt.ore_dichiarate = ore_dec
-                
+
                 if 'is_validated' in r:
                     tt.is_validated = bool(r.get('is_validated'))
                 if 'note' in r:
@@ -1179,59 +1279,61 @@ def salva_ore_giorno_ajax(request):
 
                 tt.save()
 
-            # 2. Crea nuovo record se specificato
-            if nuovo_rec and isinstance(nuovo_rec, dict):
-                ore_nuove_raw = nuovo_rec.get('ore')
-                if ore_nuove_raw is not None and str(ore_nuove_raw).strip() != '':
-                    ore_nuove_dec = parse_ore_input(ore_nuove_raw)
-                    if ore_nuove_dec is not None and ore_nuove_dec > 0:
-                        cliente_id = nuovo_rec.get('cliente_id')
-                        cliente = None
-                        if cliente_id:
-                            cliente = Cliente.objects.filter(pk=int(cliente_id)).first()
-                        if not cliente:
-                            # Prendi l'ultimo cliente del dipendente o il primo attivo
-                            last_tt = TimeTracking.objects.filter(dipendente=dipendente, assegnazione__cliente__isnull=False).order_by('-id').first()
-                            if last_tt and last_tt.assegnazione and last_tt.assegnazione.cliente:
-                                cliente = last_tt.assegnazione.cliente
-                            else:
-                                cliente = Cliente.objects.all().order_by('ragione_sociale').first()
+            # 2. Crea nuovo record oppure richiesta di avvallo ore extra
+            if ore_nuove_dec is not None and ore_nuove_dec > 0 and cliente_nuovo:
+                if responsabile_avv:
+                    operatore_curr = get_operatore_portale(request)
+                    user_curr = getattr(request, 'user', None)
+                    req_nome = (
+                        f"{operatore_curr.nome} {operatore_curr.cognome}"
+                        if operatore_curr
+                        else (user_curr.get_full_name() or user_curr.username if user_curr and user_curr.is_authenticated else 'Amministrazione')
+                    )
+                    richiesta_avvallo_creata = RichiestaAvvalloOreExtra.objects.create(
+                        dipendente=dipendente,
+                        cliente=cliente_nuovo,
+                        data=data_giorno,
+                        ore_richieste=ore_nuove_dec,
+                        note=nota_nuova,
+                        convalida_subito=True,
+                        responsabile=responsabile_avv,
+                        richiesto_da=operatore_curr,
+                        richiesto_da_nome=req_nome,
+                        stato='IN_ATTESA',
+                    )
+                else:
+                    crea_timetracking_da_ore_extra(
+                        dipendente=dipendente,
+                        cliente=cliente_nuovo,
+                        data_giorno=data_giorno,
+                        ore_dec=ore_nuove_dec,
+                        note=nota_nuova or "Ore inserite da calendario cedolini",
+                        is_validated=is_val_nuova,
+                        source='ADMIN',
+                    )
 
-                        if not cliente:
-                            return JsonResponse({'success': False, 'error': 'Nessun cliente/cantiere disponibile.'}, status=400)
-
-                        squadra = dipendente.squadre_appartenenza.first() or dipendente.squadre_capitanate.first()
-                        turno, _ = Turno.objects.get_or_create(
-                            data=data_giorno,
-                            squadra=squadra
-                        )
-
-                        assign = AssegnazioneTurno.objects.filter(turno=turno, cliente=cliente).first()
-                        if not assign:
-                            assign = AssegnazioneTurno.objects.create(
-                                turno=turno,
-                                cliente=cliente,
-                                orario_inizio_previsto=time(8, 0),
-                                orario_fine_previsto=time(17, 0),
-                                mansione_svolta="Turno inserito da Amministrazione (Report Cedolini Paghe)"
-                            )
-
-                        is_val = bool(nuovo_rec.get('is_validated', True))
-                        nota_nuova = (nuovo_rec.get('note') or '').strip()
-                        if not nota_nuova:
-                            nota_nuova = "Ore inserite da calendario cedolini"
-
-                        TimeTracking.objects.create(
-                            dipendente=dipendente,
-                            assegnazione=assign,
-                            ore_dichiarate=ore_nuove_dec,
-                            is_validated=is_val,
-                            note=nota_nuova,
-                            source='ADMIN'
-                        )
+        # Invio notifica Telegram fuori dalla transazione atomica
+        if richiesta_avvallo_creata is not None:
+            tg_sent = invia_notifica_telegram_avvallo_ore_extra(richiesta_avvallo_creata)
+            ore_hhmm = format_ore_hhmm(richiesta_avvallo_creata.ore_richieste)
+            resp_nome = f"{responsabile_avv.nome} {responsabile_avv.cognome}"
+            msg = (
+                f"Richiesta di avvallo per {ore_hhmm} inviata a {resp_nome} su Telegram. "
+                f"Le ore verranno registrate non appena darà l'avvallo."
+                if tg_sent
+                else f"Richiesta di avvallo per {ore_hhmm} creata per {resp_nome} (visibile in Dashboard Portale; Telegram non configurato per questo profilo)."
+            )
+            return JsonResponse({
+                'success': True,
+                'avvallo_creato': True,
+                'avvallo_id': richiesta_avvallo_creata.id,
+                'telegram_inviato': bool(tg_sent),
+                'message': msg,
+            })
 
         return JsonResponse({
             'success': True,
+            'avvallo_creato': False,
             'message': f"Ore del {data_giorno.strftime('%d/%m/%Y')} per {dipendente.cognome} {dipendente.nome} aggiornate con successo."
         })
 
@@ -1239,3 +1341,94 @@ def salva_ore_giorno_ajax(request):
         return JsonResponse({'success': False, 'error': 'Dipendente non trovato.'}, status=404)
     except Exception as e:
         return JsonResponse({'success': False, 'error': str(e)}, status=500)
+
+
+@csrf_exempt
+@staff_or_titolare_api_required
+def gestisci_avvallo_ore_extra_api(request):
+    """
+    Endpoint API per gestire dal Portale (Modal Report Paghe o Dashboard)
+    le richieste di avvallo ore extra: approva, modifica, rifiuta, reinvia_telegram, annulla, segna_letto.
+    """
+    if request.method != 'POST':
+        return JsonResponse({'ok': False, 'success': False, 'error': 'Metodo POST richiesto.'}, status=405)
+
+    try:
+        if request.content_type == 'application/json':
+            data = json.loads(request.body or '{}')
+        else:
+            data = request.POST
+
+        action = str(data.get('action') or '').strip().lower()
+        req_id = data.get('richiesta_id')
+        if not req_id or not str(req_id).isdigit():
+            return JsonResponse({'ok': False, 'success': False, 'error': 'ID richiesta non valido.'}, status=400)
+
+        from .services import (
+            approva_richiesta_avvallo_ore_extra,
+            rifiuta_richiesta_avvallo_ore_extra,
+            annulla_richiesta_avvallo_ore_extra,
+            invia_notifica_telegram_avvallo_ore_extra,
+            get_operatore_portale,
+        )
+
+        attore = get_operatore_portale(request)
+        nota = (data.get('nota') or '').strip()
+
+        if action == 'approva':
+            res = approva_richiesta_avvallo_ore_extra(
+                int(req_id),
+                nota_responsabile=nota,
+                source='PORTALE',
+                attore=attore,
+            )
+            status_code = 200 if res.get('ok') else 400
+            return JsonResponse({'ok': res.get('ok', False), 'success': res.get('ok', False), 'message': res.get('message', ''), 'error': res.get('error', '')}, status=status_code)
+
+        elif action == 'modifica':
+            ore_val = data.get('ore')
+            if ore_val is None or str(ore_val).strip() == '':
+                return JsonResponse({'ok': False, 'success': False, 'error': 'Inserisci le ore modificate.'}, status=400)
+            res = approva_richiesta_avvallo_ore_extra(
+                int(req_id),
+                ore_modificate=ore_val,
+                nota_responsabile=nota,
+                source='PORTALE',
+                attore=attore,
+            )
+            status_code = 200 if res.get('ok') else 400
+            return JsonResponse({'ok': res.get('ok', False), 'success': res.get('ok', False), 'message': res.get('message', ''), 'error': res.get('error', '')}, status=status_code)
+
+        elif action == 'rifiuta':
+            res = rifiuta_richiesta_avvallo_ore_extra(
+                int(req_id),
+                nota_responsabile=nota,
+                source='PORTALE',
+                attore=attore,
+            )
+            status_code = 200 if res.get('ok') else 400
+            return JsonResponse({'ok': res.get('ok', False), 'success': res.get('ok', False), 'message': res.get('message', ''), 'error': res.get('error', '')}, status=status_code)
+
+        elif action == 'reinvia_telegram':
+            req_obj = RichiestaAvvalloOreExtra.objects.select_related('dipendente', 'cliente', 'responsabile', 'richiesto_da').filter(pk=int(req_id)).first()
+            if not req_obj:
+                return JsonResponse({'ok': False, 'success': False, 'error': 'Richiesta non trovata.'}, status=404)
+            if req_obj.stato != 'IN_ATTESA':
+                return JsonResponse({'ok': False, 'success': False, 'error': f"Richiesta già gestita ({req_obj.get_stato_display()})."}, status=400)
+            sent = invia_notifica_telegram_avvallo_ore_extra(req_obj)
+            if sent:
+                return JsonResponse({'ok': True, 'success': True, 'message': f"Notifica Telegram reinviata a {req_obj.responsabile.nome} {req_obj.responsabile.cognome}."})
+            return JsonResponse({'ok': False, 'success': False, 'error': 'Il responsabile selezionato non ha Telegram configurato o invio non riuscito.'}, status=400)
+
+        elif action == 'annulla':
+            res = annulla_richiesta_avvallo_ore_extra(int(req_id))
+            status_code = 200 if res.get('ok') else 400
+            return JsonResponse({'ok': res.get('ok', False), 'success': res.get('ok', False), 'message': res.get('message', ''), 'error': res.get('error', '')}, status=status_code)
+
+        elif action == 'segna_letto':
+            RichiestaAvvalloOreExtra.objects.filter(pk=int(req_id)).update(letto_da_richiedente=True)
+            return JsonResponse({'ok': True, 'success': True})
+
+        return JsonResponse({'ok': False, 'success': False, 'error': f"Azione non valida: {action}"}, status=400)
+    except Exception as e:
+        return JsonResponse({'ok': False, 'success': False, 'error': str(e)}, status=500)

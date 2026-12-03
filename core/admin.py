@@ -43,6 +43,7 @@ from .models import (
     PropostaTurnoJolly,
     SospensioneFestivitaCliente,
     FestivitaPersonalizzata,
+    RichiestaAvvalloOreExtra,
 )
 
 @admin.register(ModificaCedolino)
@@ -2262,6 +2263,23 @@ try:
         date_hierarchy = 'timestamp'
 except Exception:
     pass
+
+
+@admin.register(RichiestaAvvalloOreExtra)
+class RichiestaAvvalloOreExtraAdmin(KandorBaseAdmin):
+    list_display = (
+        'id', 'dipendente', 'data', 'cliente', 'ore_richieste', 'ore_approvate',
+        'responsabile', 'stato', 'notifica_telegram_inviata', 'data_richiesta', 'data_risposta'
+    )
+    list_filter = ('stato', 'data', 'notifica_telegram_inviata', 'responsabile')
+    search_fields = (
+        'dipendente__cognome', 'dipendente__nome',
+        'responsabile__cognome', 'responsabile__nome',
+        'cliente__ragione_sociale', 'note', 'nota_responsabile', 'richiesto_da_nome',
+    )
+    autocomplete_fields = ('dipendente', 'cliente', 'responsabile', 'richiesto_da')
+    readonly_fields = ('data_richiesta', 'data_risposta', 'timetracking')
+    date_hierarchy = 'data'
 
 
 

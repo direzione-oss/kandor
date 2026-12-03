@@ -612,7 +612,7 @@
                         <td style="font-size: 0.82rem; color: var(--text-main);">{{ item.clienti_str }}</td>
                         <td style="text-align: center;">
                             <div style="display: flex; gap: 4px; justify-content: center; align-items: center; flex-wrap: wrap;">
-                                <button type="button" class="btn-calendario" onclick="toggleCalendario('{{ item.dip_id }}')" style="background: #334155; color: white; border: none; border-radius: 4px; padding: 6px 8px; cursor: pointer; font-size: 0.75rem; font-weight: 600; white-space: nowrap;" title="Mostra/Nascondi il calendario presenze su questa schermata">📅 Cal{% if item.note_calendario_count %} <span style="background:#dbeafe;color:#1e40af;padding:1px 4px;border-radius:8px;font-size:0.68rem;margin-left:2px;" title="Presenza di note/motivazioni orario">💬{{ item.note_calendario_count }}</span>{% endif %}</button>
+                                <button type="button" class="btn-calendario" onclick="toggleCalendario('{{ item.dip_id }}')" style="background: #334155; color: white; border: none; border-radius: 4px; padding: 6px 8px; cursor: pointer; font-size: 0.75rem; font-weight: 600; white-space: nowrap;" title="Mostra/Nascondi il calendario presenze su questa schermata">📅 Cal{% if item.note_calendario_count %} <span style="background:#dbeafe;color:#1e40af;padding:1px 4px;border-radius:8px;font-size:0.68rem;margin-left:2px;" title="Presenza di note/motivazioni orario">💬{{ item.note_calendario_count }}</span>{% endif %}{% if item.avvalli_pending_count %} <span style="background:#FEF3C7;color:#B45309;border:1px solid #F59E0B;padding:1px 4px;border-radius:8px;font-size:0.68rem;margin-left:2px;" title="Richieste di avvallo ore extra in attesa">⏳{{ item.avvalli_pending_count }}</span>{% endif %}</button>
                                 
                                 <a href="{% url 'pdf_calendario_dipendente' item.dip_id %}?data_inizio={{ data_inizio }}&data_fine={{ data_fine }}" target="_blank" class="btn-calendario" style="background: #0284C7; color: white; border: none; border-radius: 4px; padding: 6px 8px; cursor: pointer; font-size: 0.75rem; font-weight: 600; text-decoration: none; white-space: nowrap; display: inline-flex; align-items: center; gap: 3px;" title="Scarica o stampa il PDF del prospetto analitico con timbro e firma">📄 PDF</a>
 
@@ -695,6 +695,12 @@
                                                     {% if day.note %}
                                                         <div style="font-size: 0.72rem; color: #1e40af; background: #dbeafe; border: 1px solid #93c5fd; border-radius: 4px; padding: 2px 5px; margin-top: 4px; font-weight: 700; line-height: 1.25; word-break: break-word; max-width: 100%;" title="{{ day.note_dettaglio|default:day.note }}">
                                                             💬 {{ day.note }}
+                                                        </div>
+                                                    {% endif %}
+
+                                                    {% if day.avvalli_pending_count %}
+                                                        <div style="font-size: 0.70rem; color: #B45309; background: #FEF3C7; border: 1px solid #F59E0B; border-radius: 4px; padding: 2px 5px; margin-top: 3px; font-weight: 800; line-height: 1.2; word-break: break-word; max-width: 100%;" title="{{ day.avvalli_pending_tooltip }}">
+                                                            ⏳ +{{ day.avvalli_pending_ore_hhmm }} avvallo
                                                         </div>
                                                     {% endif %}
                                                 </div>
@@ -849,6 +855,16 @@
                 </div>
             </div>
 
+            <!-- Sezione Richieste di Avvallo Ore Extra per questa giornata -->
+            <div id="mog_avvalli_container" style="display: none; margin-bottom: 16px;">
+                <label style="font-size: 0.78rem; font-weight: 700; color: #B45309; text-transform: uppercase; letter-spacing: 0.05em; display: block; margin-bottom: 8px;">
+                    👔 Richieste di Avvallo Ore Extra (Lavori Extra)
+                </label>
+                <div id="mog_avvalli_list">
+                    <!-- Popolato dinamicamente -->
+                </div>
+            </div>
+
             <!-- Sezione Aggiungi Nuovo Turno / Cantiere -->
             <div id="mog_nuovo_container" style="background: #F8FAFC; border: 1px dashed #CBD5E1; border-radius: 8px; padding: 14px; margin-bottom: 16px;">
                 <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">
@@ -869,9 +885,20 @@
                         <input type="text" id="mog_nuovo_ore" placeholder="es: 1:34 o 8" oninput="aggiornaTotalePreview()" style="width: 100%; padding: 6px 10px; border: 1px solid #CBD5E1; border-radius: 6px; font-size: 0.85rem; font-weight: bold; margin-top: 4px; box-sizing: border-box;">
                     </div>
                 </div>
-                <div>
+                <div style="margin-bottom: 8px;">
                     <label style="font-size: 0.72rem; font-weight: 700; color: #64748B; text-transform: uppercase;">Note / Motivazione (opzionale)</label>
-                    <input type="text" id="mog_nuovo_note" placeholder="es. Inserite da amministrazione o cantiere straordinario" style="width: 100%; padding: 6px 10px; border: 1px solid #CBD5E1; border-radius: 6px; font-size: 0.82rem; margin-top: 4px; box-sizing: border-box;">
+                    <input type="text" id="mog_nuovo_note" placeholder="es. Inserite da amministrazione, ritiro materiale o lavoro extra" style="width: 100%; padding: 6px 10px; border: 1px solid #CBD5E1; border-radius: 6px; font-size: 0.82rem; margin-top: 4px; box-sizing: border-box;">
+                </div>
+                <div>
+                    <label for="mog_nuovo_responsabile_avvallo" style="font-size: 0.72rem; font-weight: 700; color: #475569; text-transform: uppercase;">
+                        👔 Richiedi Avvallo a un Responsabile (Opzionale — per lavori extra)
+                    </label>
+                    <select id="mog_nuovo_responsabile_avvallo" onchange="aggiornaStatoAvvalloUI()" style="width: 100%; padding: 6px 10px; border: 1px solid #CBD5E1; border-radius: 6px; font-size: 0.82rem; margin-top: 4px; box-sizing: border-box; background: #FFFFFF;">
+                        <option value="">— Nessun avvallo (registra subito le ore) —</option>
+                    </select>
+                </div>
+                <div id="mog_avvallo_hint" style="display: none; margin-top: 10px; background: #FFFBEB; border: 1px solid #FCD34D; border-left: 4px solid #D97706; border-radius: 6px; padding: 8px 12px; font-size: 0.78rem; color: #92400E; line-height: 1.4;">
+                    📩 <b>Richiesta Avvallo Attiva:</b> queste ore extra non verranno registrate subito. Verrà inviato un messaggio su Telegram (e in Dashboard) a <b id="mog_avvallo_resp_nome"></b> con i tasti <b>Avvalla</b>, <b>Rifiuta</b> o <b>Modifica</b>. Appena darà l'avvallo, le ore saranno registrate automaticamente.
                 </div>
             </div>
 
@@ -967,6 +994,19 @@
                     selCliente.appendChild(opt);
                 }
 
+                // Popola responsabili per richiesta avvallo ore extra
+                const selResp = document.getElementById('mog_nuovo_responsabile_avvallo');
+                selResp.innerHTML = '<option value="">— Nessun avvallo (registra subito le ore) —</option>';
+                if (data.responsabili && data.responsabili.length > 0) {
+                    data.responsabili.forEach(r => {
+                        const opt = document.createElement('option');
+                        opt.value = r.id;
+                        opt.dataset.nome = r.nome_breve || r.nome;
+                        opt.textContent = (r.nome_breve || r.nome) + (r.ha_telegram ? ' (Telegram attivo)' : ' (solo Portale)');
+                        selResp.appendChild(opt);
+                    });
+                }
+
                 // Popola records esistenti
                 const recordsList = document.getElementById('mog_records_list');
                 const noRecords = document.getElementById('mog_no_records');
@@ -981,12 +1021,26 @@
                     noRecords.style.display = 'block';
                 }
 
+                // Popola richieste di avvallo ore extra per la giornata
+                const avvContainer = document.getElementById('mog_avvalli_container');
+                const avvList = document.getElementById('mog_avvalli_list');
+                avvList.innerHTML = '';
+                if (data.avvalli_ore_extra && data.avvalli_ore_extra.length > 0) {
+                    avvContainer.style.display = 'block';
+                    data.avvalli_ore_extra.forEach(avv => {
+                        avvList.insertAdjacentHTML('beforeend', renderAvvalloRow(avv));
+                    });
+                } else {
+                    avvContainer.style.display = 'none';
+                }
+
                 // Reset campi nuovo record
                 document.getElementById('mog_nuovo_ore').value = '';
                 document.getElementById('mog_nuovo_note').value = '';
                 document.getElementById('mog_nuovo_valida').checked = true;
+                selResp.value = '';
 
-                aggiornaTotalePreview();
+                aggiornaStatoAvvalloUI();
 
                 loading.style.display = 'none';
                 content.style.display = 'block';
@@ -996,6 +1050,140 @@
                 alert('Errore di comunicazione di rete.');
                 chiudiModalModificaGiorno();
             });
+    }
+
+    function renderAvvalloRow(avv) {
+        let badgeBg = '#FEF3C7', badgeColor = '#92400E', borderColor = '#F59E0B';
+        if (avv.stato === 'APPROVATA' || avv.stato === 'MODIFICATA_E_APPROVATA') {
+            badgeBg = '#D1FAE5'; badgeColor = '#065F46'; borderColor = '#10B981';
+        } else if (avv.stato === 'RIFIUTATA') {
+            badgeBg = '#FEE2E2'; badgeColor = '#991B1B'; borderColor = '#EF4444';
+        }
+        const oreText = avv.stato === 'MODIFICATA_E_APPROVATA'
+            ? `${escapeHtml(avv.ore_approvate_hhmm)} (richieste: ${escapeHtml(avv.ore_richieste_hhmm)})`
+            : `${escapeHtml(avv.ore_richieste_hhmm)}`;
+
+        let actionsHtml = '';
+        if (avv.stato === 'IN_ATTESA') {
+            actionsHtml = `
+                <div style="display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px;">
+                    <button type="button" onclick="gestisciAvvalloOreExtra(${avv.id}, 'approva')" style="background: #10B981; color: #FFF; border: none; border-radius: 5px; padding: 4px 10px; font-size: 0.74rem; font-weight: 700; cursor: pointer;">✅ Avvalla</button>
+                    <button type="button" onclick="toggleModificaAvvalloModal(${avv.id})" style="background: #2563EB; color: #FFF; border: none; border-radius: 5px; padding: 4px 10px; font-size: 0.74rem; font-weight: 700; cursor: pointer;">✏️ Modifica Ore</button>
+                    <button type="button" onclick="gestisciAvvalloOreExtra(${avv.id}, 'rifiuta')" style="background: #EF4444; color: #FFF; border: none; border-radius: 5px; padding: 4px 10px; font-size: 0.74rem; font-weight: 700; cursor: pointer;">❌ Rifiuta</button>
+                    <button type="button" onclick="gestisciAvvalloOreExtra(${avv.id}, 'reinvia_telegram')" style="background: #F1F5F9; color: #334155; border: 1px solid #CBD5E1; border-radius: 5px; padding: 4px 9px; font-size: 0.74rem; font-weight: 600; cursor: pointer;">🔔 Reinvia Telegram</button>
+                    <button type="button" onclick="gestisciAvvalloOreExtra(${avv.id}, 'annulla')" style="background: #FFF; color: #64748B; border: 1px solid #CBD5E1; border-radius: 5px; padding: 4px 9px; font-size: 0.74rem; font-weight: 600; cursor: pointer;">🗑️ Annulla</button>
+                </div>
+                <div id="mog_avv_mod_box_${avv.id}" style="display: none; margin-top: 8px; padding: 8px; background: #F8FAFC; border: 1px solid #CBD5E1; border-radius: 6px;">
+                    <div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap;">
+                        <input type="text" id="mog_avv_mod_ore_${avv.id}" value="${escapeHtml(avv.ore_richieste_hhmm)}" placeholder="es: 0:30 o 1.5" style="width: 110px; padding: 4px 8px; border: 1px solid #94A3B8; border-radius: 5px; font-size: 0.8rem; font-weight: 700;">
+                        <input type="text" id="mog_avv_mod_nota_${avv.id}" placeholder="Nota responsabile (opzionale)" style="flex: 1; min-width: 150px; padding: 4px 8px; border: 1px solid #CBD5E1; border-radius: 5px; font-size: 0.78rem;">
+                        <button type="button" onclick="confermaModificaAvvalloModal(${avv.id})" style="background: #1D4ED8; color: #FFF; border: none; border-radius: 5px; padding: 5px 10px; font-size: 0.75rem; font-weight: 700; cursor: pointer;">💾 Conferma e Avvalla</button>
+                    </div>
+                </div>
+            `;
+        }
+
+        return `
+        <div style="background: #FFFFFF; border: 1px solid ${borderColor}; border-left: 4px solid ${borderColor}; border-radius: 8px; padding: 10px 12px; margin-bottom: 8px; font-size: 0.8rem;">
+            <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px;">
+                <div>
+                    <strong style="color: #0F172A;">${escapeHtml(avv.cliente_nome)}</strong>
+                    <span style="margin-left: 6px; font-weight: 800; color: #1E293B;">⏱️ ${oreText}</span>
+                </div>
+                <span style="background: ${badgeBg}; color: ${badgeColor}; padding: 2px 8px; border-radius: 999px; font-size: 0.72rem; font-weight: 800;">
+                    ${escapeHtml(avv.stato_display)}
+                </span>
+            </div>
+            <div style="color: #475569; margin-top: 4px; font-size: 0.76rem;">
+                👔 Responsabile: <b>${escapeHtml(avv.responsabile_nome)}</b>
+                ${avv.note ? ` • 📝 ${escapeHtml(avv.note)}` : ''}
+                ${avv.nota_responsabile ? ` • 💬 Risposta: <i>${escapeHtml(avv.nota_responsabile)}</i>` : ''}
+            </div>
+            ${actionsHtml}
+        </div>
+        `;
+    }
+
+    function aggiornaStatoAvvalloUI() {
+        const selResp = document.getElementById('mog_nuovo_responsabile_avvallo');
+        const hint = document.getElementById('mog_avvallo_hint');
+        const respSpan = document.getElementById('mog_avvallo_resp_nome');
+        const btnSalva = document.getElementById('btn_salva_ore_giorno');
+        const hasResp = Boolean(selResp && selResp.value);
+
+        if (hasResp) {
+            const opt = selResp.options[selResp.selectedIndex];
+            if (respSpan) respSpan.innerText = (opt && opt.dataset && opt.dataset.nome) ? opt.dataset.nome : opt.textContent;
+            if (hint) hint.style.display = 'block';
+            if (btnSalva) {
+                btnSalva.innerText = '📩 Invia Richiesta di Avvallo';
+                btnSalva.style.background = '#D97706';
+            }
+        } else {
+            if (hint) hint.style.display = 'none';
+            if (btnSalva) {
+                btnSalva.innerText = '💾 Salva Modifiche Ore';
+                btnSalva.style.background = '#2563EB';
+            }
+        }
+        aggiornaTotalePreview();
+    }
+
+    function toggleModificaAvvalloModal(avvId) {
+        const box = document.getElementById('mog_avv_mod_box_' + avvId);
+        if (box) {
+            box.style.display = (box.style.display === 'none' || !box.style.display) ? 'block' : 'none';
+        }
+    }
+
+    function confermaModificaAvvalloModal(avvId) {
+        const oreEl = document.getElementById('mog_avv_mod_ore_' + avvId);
+        const notaEl = document.getElementById('mog_avv_mod_nota_' + avvId);
+        const oreVal = oreEl ? oreEl.value.trim() : '';
+        if (!oreVal || parseHHMM(oreVal) <= 0) {
+            alert('Inserisci un numero di ore valido (es. 0:30 oppure 1.5).');
+            return;
+        }
+        gestisciAvvalloOreExtra(avvId, 'modifica', oreVal, notaEl ? notaEl.value.trim() : '');
+    }
+
+    function gestisciAvvalloOreExtra(avvId, action, oreVal = '', notaVal = '') {
+        let nota = notaVal;
+        if (action === 'rifiuta' && !nota) {
+            const respNota = prompt('Inserisci una motivazione per il rifiuto (opzionale):', '');
+            if (respNota === null) return;
+            nota = respNota.trim();
+        } else if (action === 'annulla') {
+            if (!confirm('Vuoi annullare questa richiesta di avvallo in attesa?')) return;
+        }
+
+        const dipId = document.getElementById('mog_dipendente_id').value;
+        fetch('{% url "gestisci_avvallo_ore_extra_api" %}', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'X-CSRFToken': '{{ csrf_token }}'
+            },
+            body: JSON.stringify({
+                action: action,
+                richiesta_id: avvId,
+                ore: oreVal,
+                nota: nota
+            })
+        })
+        .then(res => res.json())
+        .then(data => {
+            if (data.ok) {
+                sessionStorage.setItem('apri_calendario_dip', dipId);
+                alert(data.message || 'Operazione completata.');
+                window.location.reload();
+            } else {
+                alert('Errore: ' + (data.error || 'Operazione non riuscita.'));
+            }
+        })
+        .catch(() => {
+            alert('Errore di connessione durante la gestione dell\'avvallo.');
+        });
     }
 
     function renderRecordRow(rec) {
@@ -1083,13 +1271,26 @@
         });
 
         const nuovoInp = document.getElementById('mog_nuovo_ore');
+        const selResp = document.getElementById('mog_nuovo_responsabile_avvallo');
+        const hasAvvallo = Boolean(selResp && selResp.value);
+        let pendingVal = 0.0;
         if (nuovoInp && nuovoInp.value) {
             const valN = parseHHMM(nuovoInp.value);
-            if (valN > 0) tot += valN;
+            if (valN > 0) {
+                if (hasAvvallo) {
+                    pendingVal = valN;
+                } else {
+                    tot += valN;
+                }
+            }
         }
 
         const oreFmt = formatHHMM(tot);
-        document.getElementById('mog_totale_preview').innerText = 'Totale Giorno: ' + oreFmt + ' (' + (Math.round(tot * 100) / 100).toFixed(2) + ' h)';
+        let txt = 'Totale Giorno: ' + oreFmt + ' (' + (Math.round(tot * 100) / 100).toFixed(2) + ' h)';
+        if (pendingVal > 0) {
+            txt += ' + ⏳ ' + formatHHMM(pendingVal) + ' da avvallare';
+        }
+        document.getElementById('mog_totale_preview').innerText = txt;
     }
 
     function chiudiModalModificaGiorno() {
@@ -1100,6 +1301,8 @@
         const dipId = document.getElementById('mog_dipendente_id').value;
         const dataStr = document.getElementById('mog_data').value;
         const btnSalva = document.getElementById('btn_salva_ore_giorno');
+        const selResp = document.getElementById('mog_nuovo_responsabile_avvallo');
+        const respAvvId = selResp ? selResp.value : '';
 
         const records = [];
         const cards = document.querySelectorAll('.mog-record-card');
@@ -1121,20 +1324,26 @@
 
         let nuovoRecord = null;
         const nuovoOre = document.getElementById('mog_nuovo_ore').value.trim();
-        if (nuovoOre) {
-            const nOreDec = parseHHMM(nuovoOre);
-            if (nOreDec > 0) {
-                nuovoRecord = {
-                    cliente_id: document.getElementById('mog_nuovo_cliente').value,
-                    ore: nuovoOre,
-                    is_validated: document.getElementById('mog_nuovo_valida').checked,
-                    note: document.getElementById('mog_nuovo_note').value.trim()
-                };
-            }
+        const nOreDec = nuovoOre ? parseHHMM(nuovoOre) : 0;
+
+        if (respAvvId && (!nuovoOre || nOreDec <= 0)) {
+            alert('Inserisci le ore extra da sottoporre ad avvallo (es. 1 o 1:30).');
+            document.getElementById('mog_nuovo_ore').focus();
+            return;
+        }
+
+        if (nuovoOre && nOreDec > 0) {
+            nuovoRecord = {
+                cliente_id: document.getElementById('mog_nuovo_cliente').value,
+                ore: nuovoOre,
+                is_validated: document.getElementById('mog_nuovo_valida').checked,
+                note: document.getElementById('mog_nuovo_note').value.trim(),
+                responsabile_avvallo_id: respAvvId || null
+            };
         }
 
         btnSalva.disabled = true;
-        btnSalva.innerText = 'Salvataggio in corso...';
+        btnSalva.innerText = respAvvId ? 'Invio richiesta avvallo...' : 'Salvataggio in corso...';
 
         fetch('{% url "salva_ore_giorno_ajax" %}', {
             method: 'POST',
@@ -1152,7 +1361,7 @@
         .then(res => res.json())
         .then(data => {
             btnSalva.disabled = false;
-            btnSalva.innerText = '💾 Salva Modifiche Ore';
+            aggiornaStatoAvvalloUI();
 
             if (data.success) {
                 // Conserva il calendario aperto per questo dipendente dopo il ricaricamento
@@ -1166,7 +1375,7 @@
         .catch(err => {
             console.error(err);
             btnSalva.disabled = false;
-            btnSalva.innerText = '💾 Salva Modifiche Ore';
+            aggiornaStatoAvvalloUI();
             alert('Errore di connessione durante il salvataggio.');
         });
     }

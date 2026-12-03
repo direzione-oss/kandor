@@ -11,7 +11,8 @@ from decimal import Decimal
 from django.db.models import Q
 from django.utils import timezone
 
-from .models import Dipendente, Cliente, TimeTracking, Assenza, ModificaCedolino, to_decimal
+from .models import Dipendente, Cliente, TimeTracking, Assenza, ModificaCedolino, RichiestaAvvalloOreExtra, to_decimal
+from .utils_ore import format_ore_hhmm
 
 
 MESI_NOMI = {
@@ -116,6 +117,20 @@ def calcola_dataset_paghe(str_inizio='', str_fine='', dipendente_id='', build_ca
         dipendente_id__in=dipendenti_map.keys()
     )
     modifiche_map = {m.dipendente_id: m for m in modifiche_qs}
+
+    avvalli_pending_by_dip_day = {}
+    avvalli_pending_count_by_dip = {}
+    if build_calendar:
+        avv_pending_qs = RichiestaAvvalloOreExtra.objects.filter(
+            stato='IN_ATTESA',
+            data__gte=data_inizio,
+            data__lte=data_fine,
+            dipendente_id__in=dipendenti_map.keys(),
+        ).select_related('responsabile', 'cliente')
+        for avv in avv_pending_qs:
+            key = (avv.dipendente_id, avv.data)
+            avvalli_pending_by_dip_day.setdefault(key, []).append(avv)
+            avvalli_pending_count_by_dip[avv.dipendente_id] = avvalli_pending_count_by_dip.get(avv.dipendente_id, 0) + 1
 
     report_data = {}
     for d_id, dip in dipendenti_map.items():
@@ -285,10 +300,17 @@ def calcola_dataset_paghe(str_inizio='', str_fine='', dipendente_id='', build_ca
         item['clienti_raw'] = clienti_raw
         item['clienti_str'] = clienti_raw or "Nessun cantiere"
 
+        item['avvalli_pending_count'] = avvalli_pending_count_by_dip.get(d_id, 0)
+
         if build_calendar:
             calendario_weeks = []
             curr_d = data_inizio
-            row = [{'date': None, 'day': '', 'ore': None, 'assenze': [], 'note': '', 'note_dettaglio': ''} for _ in range(7)]
+            def _empty_day_cell():
+                return {
+                    'date': None, 'day': '', 'ore': None, 'assenze': [], 'note': '', 'note_dettaglio': '',
+                    'avvalli_pending_count': 0, 'avvalli_pending_ore_hhmm': '', 'avvalli_pending_tooltip': '',
+                }
+            row = [_empty_day_cell() for _ in range(7)]
             while curr_d <= data_fine:
                 wd = curr_d.weekday()
                 ore_g = item['ore_per_giorno'].get(curr_d, 0.0)
@@ -296,6 +318,14 @@ def calcola_dataset_paghe(str_inizio='', str_fine='', dipendente_id='', build_ca
                 assenze_g = item['assenze_per_giorno'].get(curr_d, [])
                 note_list = item['note_per_giorno'].get(curr_d, [])
                 note_det_list = item['note_dettaglio_per_giorno'].get(curr_d, [])
+                avv_list_day = avvalli_pending_by_dip_day.get((d_id, curr_d), [])
+                avv_cnt = len(avv_list_day)
+                avv_ore_tot = sum(float(a.ore_richieste) for a in avv_list_day)
+                avv_ore_hhmm = format_ore_hhmm(avv_ore_tot, include_zero=False) if avv_cnt else ''
+                avv_tooltip = " • ".join(
+                    f"{format_ore_hhmm(a.ore_richieste)} ({a.cliente.ragione_sociale}) in attesa da {a.responsabile.nome} {a.responsabile.cognome}"
+                    for a in avv_list_day
+                ) if avv_cnt else ''
                 row[wd] = {
                     'date': curr_d.isoformat(),
                     'day': curr_d.day,
@@ -306,10 +336,13 @@ def calcola_dataset_paghe(str_inizio='', str_fine='', dipendente_id='', build_ca
                     'assenze': assenze_g,
                     'note': " | ".join(note_list),
                     'note_dettaglio': " • ".join(note_det_list),
+                    'avvalli_pending_count': avv_cnt,
+                    'avvalli_pending_ore_hhmm': avv_ore_hhmm,
+                    'avvalli_pending_tooltip': avv_tooltip,
                 }
                 if wd == 6 or curr_d == data_fine:
                     calendario_weeks.append(row)
-                    row = [{'date': None, 'day': '', 'ore': None, 'assenze': [], 'note': '', 'note_dettaglio': ''} for _ in range(7)]
+                    row = [_empty_day_cell() for _ in range(7)]
                 curr_d += timedelta(days=1)
             item['calendario_weeks'] = calendario_weeks
             item['note_calendario_count'] = sum(len(v) for v in item['note_per_giorno'].values())

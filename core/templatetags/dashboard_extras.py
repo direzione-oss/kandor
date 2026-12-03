@@ -854,8 +854,9 @@ def active_procedures_badge(context):
 
 @register.inclusion_tag('admin/widgets/procedure_dashboard_alerts_widget.html', takes_context=True)
 def procedure_dashboard_alerts_widget(context):
-    from core.models import ProceduraAvviata, AvvalloPassoProcedura, PassoProceduraAvviata
+    from core.models import ProceduraAvviata, AvvalloPassoProcedura, PassoProceduraAvviata, RichiestaAvvalloOreExtra
     from core.services import get_operatore_portale, get_operatori_rapidi_portale
+    from core.utils_ore import format_ore_hhmm
     try:
         request = context.get('request') if context else None
         operatore = get_operatore_portale(request)
@@ -924,12 +925,50 @@ def procedure_dashboard_alerts_widget(context):
                             'nomi_approvatori': ", ".join(f"{a.dipendente.nome} {a.dipendente.cognome}" for a in avvs),
                         })
 
+        # 3. Richieste di avvallo ore extra (in attesa + esiti recenti non ancora letti)
+        avvalli_ore_extra_attesa = []
+        avv_ore_qs = (
+            RichiestaAvvalloOreExtra.objects.filter(stato='IN_ATTESA')
+            .select_related('dipendente', 'cliente', 'responsabile', 'richiesto_da')
+            .order_by('-data_richiesta', '-id')
+        )
+        for avv in avv_ore_qs:
+            is_for_me = bool(operatore and avv.responsabile_id == operatore.id)
+            is_my_req = bool(operatore and avv.richiesto_da_id == operatore.id)
+            if not operatore or is_for_me or is_my_req:
+                avvalli_ore_extra_attesa.append({
+                    'obj': avv,
+                    'ore_hhmm': format_ore_hhmm(avv.ore_richieste),
+                    'is_for_current_operatore': is_for_me,
+                })
+
+        avvalli_ore_extra_esiti = []
+        if operatore:
+            esiti_qs = (
+                RichiestaAvvalloOreExtra.objects.filter(
+                    richiesto_da=operatore,
+                    stato__in=['APPROVATA', 'MODIFICATA_E_APPROVATA', 'RIFIUTATA'],
+                    letto_da_richiedente=False,
+                )
+                .select_related('dipendente', 'cliente', 'responsabile')
+                .order_by('-data_risposta', '-id')[:10]
+            )
+            for es in esiti_qs:
+                ore_eff = es.ore_approvate if es.ore_approvate is not None else es.ore_richieste
+                avvalli_ore_extra_esiti.append({
+                    'obj': es,
+                    'ore_richieste_hhmm': format_ore_hhmm(es.ore_richieste),
+                    'ore_approvate_hhmm': format_ore_hhmm(ore_eff),
+                })
+
         return {
             'operatore': operatore,
             'operatori_rapidi': operatori_rapidi,
             'passi_da_avvallare': passi_da_avvallare,
             'passi_avvallati_per_responsabile': passi_avvallati_per_responsabile,
             'mie_procedure_attive': mie_procedure_attive,
+            'avvalli_ore_extra_attesa': avvalli_ore_extra_attesa,
+            'avvalli_ore_extra_esiti': avvalli_ore_extra_esiti,
         }
     except Exception:
         return {
@@ -938,6 +977,8 @@ def procedure_dashboard_alerts_widget(context):
             'passi_da_avvallare': [],
             'passi_avvallati_per_responsabile': [],
             'mie_procedure_attive': [],
+            'avvalli_ore_extra_attesa': [],
+            'avvalli_ore_extra_esiti': [],
         }
 
 @register.inclusion_tag('admin/widgets/telegram_feed_widget.html')

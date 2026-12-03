@@ -1593,6 +1593,54 @@ def _parse_ore_minuti_diretto(text):
     return None, None
 
 
+def _parse_ore_e_nota_avvallo(text):
+    """
+    Estrae (ore_decimal, nota_responsabile) da un messaggio libero per modifica ore extra.
+    Supporta formati come: '0:30', '1:30', '1.5', '1,5', '2', '45m', '1h30',
+    eventualmente seguiti da spazio e una nota (es: '0:30 mezz'ora sufficiente').
+    """
+    from decimal import Decimal
+    from .utils_ore import parse_ore_input
+
+    raw = (text or '').strip()
+    if not raw:
+        return None, ''
+
+    # Verifica prima se l'intero testo è una durata valida
+    try:
+        dec = parse_ore_input(raw)
+        if dec is not None and Decimal('0') < dec <= Decimal('24'):
+            return dec, ''
+    except ValueError:
+        pass
+
+    patterns = [
+        r'^(\d{1,2}\s*:\s*\d{1,2})(?:\s+(.+))?$',
+        r'^(\d{1,2}\s*h(?:our[s]?)?(?:\s*\d{1,2}\s*(?:m|min|\')?)?)(?:\s+(.+))?$',
+        r'^(\d{1,3}\s*(?:m|min|\'))(?:\s+(.+))?$',
+        r'^(\d+(?:[.,]\d+)?)(?:\s+(.+))?$',
+    ]
+    for pat in patterns:
+        m = re.match(pat, raw, re.IGNORECASE)
+        if m:
+            ore_token = (m.group(1) or '').strip()
+            nota = (m.group(2) or '').strip()
+            if ':' in ore_token:
+                p = ore_token.split(':')
+                try:
+                    if int(p[1].strip()) >= 60:
+                        return None, ''
+                except (ValueError, IndexError):
+                    return None, ''
+            try:
+                dec = parse_ore_input(ore_token)
+                if dec is not None and Decimal('0') < dec <= Decimal('24'):
+                    return dec, nota
+            except ValueError:
+                pass
+    return None, ''
+
+
 def _inizia_inserimento_diretto(dipendente, telegram_chat_id, page=0):
     """Avvia il flusso nativo Telegram di Inserimento Diretto Ore per Jolly e Sostituti."""
     if not dipendente or not (getattr(dipendente, 'is_jolly', False) or getattr(dipendente, 'is_sostituto', False)):
@@ -2459,6 +2507,67 @@ def handle_telegram_message(telegram_chat_id, text, sender_name="Utente"):
         # Attesa dati nuovo cliente (Responsabile)
         if action == 'attesa_dati_nuovo_cliente':
             return _salva_nuovo_cliente_da_telegram(dipendente, telegram_chat_id, text)
+
+        # Attesa nuove ore per modifica+avvallo richiesta ore extra
+        if action == 'attesa_modifica_ore_extra':
+            req_id = state.get('richiesta_id')
+            if clean_text in ('/annulla', 'annulla', 'esci', 'stop'):
+                _TELEGRAM_STATE.pop(telegram_chat_id, None)
+                return {
+                    'text': "↩ Modifica annullata. La richiesta di avvallo ore extra resta in attesa.",
+                    'reply_markup': get_main_menu(dipendente),
+                }
+            ore_dec, nota_resp = _parse_ore_e_nota_avvallo(text)
+            if ore_dec is None:
+                return {
+                    'text': (
+                        "⚠️ Formato ore non riconosciuto.\n"
+                        "Scrivi un valore valido maggiore di 0 e fino a 24 ore (es: `0:30`, `1:30`, `1.5`, `2`, `45m`, `1h30`), "
+                        "eventualmente seguito da una nota (es: `0:30 mezz'ora sufficiente`), oppure `/annulla`:"
+                    ),
+                    'parse_mode': 'Markdown',
+                }
+            _TELEGRAM_STATE.pop(telegram_chat_id, None)
+            from .services import approva_richiesta_avvallo_ore_extra
+            res = approva_richiesta_avvallo_ore_extra(
+                richiesta_id=req_id,
+                ore_modificate=ore_dec,
+                nota_responsabile=nota_resp,
+                source='TELEGRAM',
+                attore=dipendente,
+            )
+            if res.get('ok'):
+                req_obj = res['richiesta']
+                nota_line = f"\n📝 Nota salvata: {nota_resp}" if nota_resp else ""
+                return {
+                    'text': (
+                        f"✏️✅ ORE EXTRA MODIFICATE E AVVALLATE!\n\n"
+                        f"👷 Dipendente: {req_obj.dipendente.cognome} {req_obj.dipendente.nome}\n"
+                        f"📅 Data: {req_obj.data.strftime('%d/%m/%Y')}\n"
+                        f"🏢 Cantiere: {req_obj.cliente.ragione_sociale}\n"
+                        f"⏱️ Ore registrate: {res.get('ore_hhmm')}{nota_line}"
+                    ),
+                    'reply_markup': get_main_menu(dipendente),
+                }
+            return {'text': f"❌ {res.get('error', 'Errore nella modifica ore extra.')}", 'reply_markup': get_main_menu(dipendente)}
+
+        # Attesa motivazione opzionale rifiuto richiesta ore extra
+        if action == 'attesa_nota_rifiuto_ore_extra':
+            req_id = state.get('richiesta_id')
+            _TELEGRAM_STATE.pop(telegram_chat_id, None)
+            if clean_text in ('/annulla', 'annulla', 'esci', 'stop', 'salta'):
+                return {
+                    'text': "👍 Nessuna motivazione aggiuntiva inserita. Il rifiuto resta confermato.",
+                    'reply_markup': get_main_menu(dipendente),
+                }
+            from .services import aggiorna_nota_rifiuto_avvallo_ore_extra
+            res = aggiorna_nota_rifiuto_avvallo_ore_extra(req_id, text.strip())
+            if res.get('ok'):
+                return {
+                    'text': f"📝 Motivazione del rifiuto registrata:\n\"{text.strip()}\"",
+                    'reply_markup': get_main_menu(dipendente),
+                }
+            return {'text': f"❌ {res.get('error', 'Errore salvataggio motivazione.')}", 'reply_markup': get_main_menu(dipendente)}
 
         # Attesa motivazione opzionale per ore diverse da quelle previste
         if action == 'attesa_motivo_ore':
@@ -3716,6 +3825,216 @@ def handle_telegram_callback(telegram_chat_id, callback_data, sender_name="Utent
             return {'text': f"❌ Errore nell'avvallo del passaggio: {res.get('error')}"}
         except Exception as e:
             return {'text': f"❌ Errore: {e}"}
+
+    # ===== GESTIONE AVVALLO ORE EXTRA (DA REPORT PAGHE) =====
+    if callback_data.startswith('avvalla_ore_extra_'):
+        req_id_raw = callback_data.replace('avvalla_ore_extra_', '').strip()
+        try:
+            from .models import RichiestaAvvalloOreExtra
+            from .services import approva_richiesta_avvallo_ore_extra
+
+            req_obj = RichiestaAvvalloOreExtra.objects.filter(pk=int(req_id_raw)).first()
+            if not req_obj:
+                return {'text': "❌ Richiesta di avvallo ore extra non trovata."}
+            if not dipendente or req_obj.responsabile_id != dipendente.id:
+                return {'text': "⛔ Solo il Responsabile designato può gestire questa richiesta di avvallo."}
+
+            st = _TELEGRAM_STATE.get(telegram_chat_id)
+            if st and st.get('richiesta_id') == req_obj.id:
+                _TELEGRAM_STATE.pop(telegram_chat_id, None)
+
+            res = approva_richiesta_avvallo_ore_extra(req_obj.id, source='TELEGRAM', attore=dipendente)
+            if res.get('ok'):
+                r_upd = res['richiesta']
+                return {
+                    'text': (
+                        f"✅ AVVALLO ORE EXTRA CONFERMATO!\n\n"
+                        f"👷 Dipendente: {r_upd.dipendente.cognome} {r_upd.dipendente.nome}\n"
+                        f"📅 Data: {r_upd.data.strftime('%d/%m/%Y')}\n"
+                        f"🏢 Cantiere: {r_upd.cliente.ragione_sociale}\n"
+                        f"⏱️ Ore registrate: {res.get('ore_hhmm')}\n\n"
+                        f"Le ore sono state salvate automaticamente nel registro presenze e paghe. 👍"
+                    ),
+                    'reply_markup': get_main_menu(dipendente),
+                }
+            return {'text': f"⚠️ {res.get('error', 'Richiesta già gestita.')}", 'reply_markup': get_main_menu(dipendente)}
+        except Exception as e:
+            return {'text': f"❌ Errore nell'avvallo ore extra: {e}"}
+
+    if callback_data.startswith('rifiuta_ore_extra_'):
+        req_id_raw = callback_data.replace('rifiuta_ore_extra_', '').strip()
+        try:
+            from .models import RichiestaAvvalloOreExtra
+            from .services import rifiuta_richiesta_avvallo_ore_extra
+
+            req_obj = RichiestaAvvalloOreExtra.objects.filter(pk=int(req_id_raw)).first()
+            if not req_obj:
+                return {'text': "❌ Richiesta di avvallo ore extra non trovata."}
+            if not dipendente or req_obj.responsabile_id != dipendente.id:
+                return {'text': "⛔ Solo il Responsabile designato può rifiutare questa richiesta."}
+
+            st = _TELEGRAM_STATE.get(telegram_chat_id)
+            if st and st.get('richiesta_id') == req_obj.id:
+                _TELEGRAM_STATE.pop(telegram_chat_id, None)
+
+            res = rifiuta_richiesta_avvallo_ore_extra(req_obj.id, source='TELEGRAM', attore=dipendente)
+            if res.get('ok'):
+                r_upd = res['richiesta']
+                return {
+                    'text': (
+                        f"❌ RICHIESTA ORE EXTRA RIFIUTATA\n\n"
+                        f"👷 Dipendente: {r_upd.dipendente.cognome} {r_upd.dipendente.nome}\n"
+                        f"📅 Data: {r_upd.data.strftime('%d/%m/%Y')}\n"
+                        f"🏢 Cantiere: {r_upd.cliente.ragione_sociale}\n\n"
+                        f"Nessuna ora è stata registrata. Se vuoi, puoi aggiungere una motivazione qui sotto:"
+                    ),
+                    'reply_markup': {
+                        'inline_keyboard': [
+                            [{'text': '📝 Aggiungi motivazione rifiuto', 'callback_data': f"nota_rifiuta_ore_extra_{r_upd.id}"}],
+                            [{'text': '🏠 Menu Principale', 'callback_data': 'menu_start'}],
+                        ]
+                    },
+                }
+            return {'text': f"⚠️ {res.get('error', 'Richiesta già gestita.')}", 'reply_markup': get_main_menu(dipendente)}
+        except Exception as e:
+            return {'text': f"❌ Errore nel rifiuto ore extra: {e}"}
+
+    if callback_data.startswith('nota_rifiuta_ore_extra_'):
+        req_id_raw = callback_data.replace('nota_rifiuta_ore_extra_', '').strip()
+        try:
+            from .models import RichiestaAvvalloOreExtra
+
+            req_obj = RichiestaAvvalloOreExtra.objects.filter(pk=int(req_id_raw)).first()
+            if not req_obj:
+                return {'text': "❌ Richiesta non trovata."}
+            if not dipendente or req_obj.responsabile_id != dipendente.id:
+                return {'text': "⛔ Non autorizzato."}
+            if req_obj.stato != 'RIFIUTATA':
+                return {'text': f"⚠️ Stato attuale non modificabile: {req_obj.get_stato_display()}"}
+
+            _TELEGRAM_STATE[telegram_chat_id] = {
+                'action': 'attesa_nota_rifiuto_ore_extra',
+                'richiesta_id': req_obj.id,
+            }
+            return {
+                'text': "📝 Scrivi ora la motivazione del rifiuto (oppure scrivi `/annulla`):",
+                'parse_mode': 'Markdown',
+            }
+        except Exception as e:
+            return {'text': f"❌ Errore: {e}"}
+
+    if callback_data.startswith('modifica_ore_extra_'):
+        req_id_raw = callback_data.replace('modifica_ore_extra_', '').strip()
+        try:
+            from .models import RichiestaAvvalloOreExtra
+            from .utils_ore import format_ore_hhmm
+
+            req_obj = RichiestaAvvalloOreExtra.objects.select_related('dipendente', 'cliente').filter(pk=int(req_id_raw)).first()
+            if not req_obj:
+                return {'text': "❌ Richiesta di avvallo ore extra non trovata."}
+            if not dipendente or req_obj.responsabile_id != dipendente.id:
+                return {'text': "⛔ Solo il Responsabile designato può modificare questa richiesta."}
+            if req_obj.stato != 'IN_ATTESA':
+                return {'text': f"⚠️ Questa richiesta risulta già gestita ({req_obj.get_stato_display()}).", 'reply_markup': get_main_menu(dipendente)}
+
+            _TELEGRAM_STATE[telegram_chat_id] = {
+                'action': 'attesa_modifica_ore_extra',
+                'richiesta_id': req_obj.id,
+            }
+            ore_attuali = format_ore_hhmm(req_obj.ore_richieste)
+            return {
+                'text': (
+                    f"✏️ *MODIFICA ORE EXTRA E AVVALLA*\n\n"
+                    f"👷 *Dipendente:* {req_obj.dipendente.cognome} {req_obj.dipendente.nome}\n"
+                    f"📅 *Data:* {req_obj.data.strftime('%d/%m/%Y')}\n"
+                    f"🏢 *Cantiere:* {req_obj.cliente.ragione_sociale}\n"
+                    f"⏱️ *Ore richieste:* {ore_attuali}\n\n"
+                    f"✍️ *Scrivi le ore esatte da approvare* (es: `0:30`, `1:30`, `1.5`, `2` oppure `0:30 mezz'ora sufficiente`) "
+                    f"oppure tocca un pulsante rapido qui sotto:"
+                ),
+                'parse_mode': 'Markdown',
+                'reply_markup': {
+                    'inline_keyboard': [
+                        [
+                            {'text': '⏱️ 0:30', 'callback_data': f"mod_ore_quick_{req_obj.id}_0:30"},
+                            {'text': '⏱️ 1:00', 'callback_data': f"mod_ore_quick_{req_obj.id}_1:00"},
+                            {'text': '⏱️ 1:30', 'callback_data': f"mod_ore_quick_{req_obj.id}_1:30"},
+                            {'text': '⏱️ 2:00', 'callback_data': f"mod_ore_quick_{req_obj.id}_2:00"},
+                        ],
+                        [
+                            {'text': '↩ Annulla modifica', 'callback_data': f"annulla_mod_ore_extra_{req_obj.id}"},
+                        ],
+                    ]
+                },
+            }
+        except Exception as e:
+            return {'text': f"❌ Errore nella modifica ore extra: {e}"}
+
+    if callback_data.startswith('mod_ore_quick_'):
+        raw = callback_data.replace('mod_ore_quick_', '').strip()
+        try:
+            parts = raw.split('_', 1)
+            if len(parts) != 2:
+                return {'text': "❌ Formato pulsante non valido."}
+            req_id_val, ore_val = int(parts[0]), parts[1].strip()
+            from .models import RichiestaAvvalloOreExtra
+            from .services import approva_richiesta_avvallo_ore_extra
+
+            req_obj = RichiestaAvvalloOreExtra.objects.filter(pk=req_id_val).first()
+            if not req_obj:
+                return {'text': "❌ Richiesta non trovata."}
+            if not dipendente or req_obj.responsabile_id != dipendente.id:
+                return {'text': "⛔ Solo il Responsabile designato può gestire questa richiesta."}
+
+            st = _TELEGRAM_STATE.get(telegram_chat_id)
+            if st and st.get('richiesta_id') == req_obj.id:
+                _TELEGRAM_STATE.pop(telegram_chat_id, None)
+
+            res = approva_richiesta_avvallo_ore_extra(
+                req_obj.id,
+                ore_modificate=ore_val,
+                source='TELEGRAM',
+                attore=dipendente,
+            )
+            if res.get('ok'):
+                r_upd = res['richiesta']
+                lbl = "MODIFICATE E AVVALLATE" if res.get('is_modified') else "AVVALLATE"
+                return {
+                    'text': (
+                        f"✅ ORE EXTRA {lbl}!\n\n"
+                        f"👷 Dipendente: {r_upd.dipendente.cognome} {r_upd.dipendente.nome}\n"
+                        f"📅 Data: {r_upd.data.strftime('%d/%m/%Y')}\n"
+                        f"🏢 Cantiere: {r_upd.cliente.ragione_sociale}\n"
+                        f"⏱️ Ore registrate: {res.get('ore_hhmm')}"
+                    ),
+                    'reply_markup': get_main_menu(dipendente),
+                }
+            return {'text': f"⚠️ {res.get('error', 'Richiesta già gestita.')}", 'reply_markup': get_main_menu(dipendente)}
+        except Exception as e:
+            return {'text': f"❌ Errore: {e}"}
+
+    if callback_data.startswith('annulla_mod_ore_extra_'):
+        req_id_raw = callback_data.replace('annulla_mod_ore_extra_', '').strip()
+        _TELEGRAM_STATE.pop(telegram_chat_id, None)
+        try:
+            from .models import RichiestaAvvalloOreExtra
+            from .services import build_keyboard_avvallo_ore_extra
+            from .utils_ore import format_ore_hhmm
+
+            req_obj = RichiestaAvvalloOreExtra.objects.select_related('dipendente', 'cliente').filter(pk=int(req_id_raw)).first()
+            if req_obj and req_obj.stato == 'IN_ATTESA':
+                return {
+                    'text': (
+                        f"↩ Modifica annullata. La richiesta resta in attesa:\n\n"
+                        f"👷 {req_obj.dipendente.cognome} {req_obj.dipendente.nome}\n"
+                        f"📅 {req_obj.data.strftime('%d/%m/%Y')} — 🏢 {req_obj.cliente.ragione_sociale}\n"
+                        f"⏱️ Ore richieste: {format_ore_hhmm(req_obj.ore_richieste)}"
+                    ),
+                    'reply_markup': build_keyboard_avvallo_ore_extra(req_obj),
+                }
+        except Exception:
+            pass
+        return {'text': "↩ Modifica annullata.", 'reply_markup': get_main_menu(dipendente)}
 
     # ===== GESTIONE SOSTITUTI =====
     

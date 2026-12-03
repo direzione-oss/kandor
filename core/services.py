@@ -1714,5 +1714,520 @@ def get_dipendenti_con_turni_futuri_ids(data_riferimento=None):
     return capo_ids | comp_ids | sost_ids
 
 
+# ==============================================================================
+# AVVALLO ORE EXTRA (Report Paghe / Modifica Ore Giornaliere)
+# ==============================================================================
+
+def _escape_tg_md(text):
+    """Esegue l'escape dei caratteri speciali Markdown Telegram v1."""
+    if not text:
+        return ''
+    s = str(text)
+    for ch in ('\\', '*', '_', '`', '['):
+        s = s.replace(ch, f'\\{ch}')
+    return s
+
+
+def get_responsabili_avvallo_ore_extra():
+    """
+    Restituisce i responsabili selezionabili dalla tendina di avvallo ore extra.
+    Parte da get_operatori_rapidi_portale() e integra eventuali Dipendenti attivi
+    collegati a un ProfiloAccessoPortale attivo, mantenendo l'ordine di priorità
+    (Simone Cortinovis in cima).
+    """
+    from .models import Dipendente, ProfiloAccessoPortale
+
+    base_dips = list(get_operatori_rapidi_portale())
+    seen_ids = {d.id for d in base_dips}
+
+    try:
+        prof_dip_ids = list(
+            ProfiloAccessoPortale.objects.filter(
+                attivo=True,
+                dipendente__isnull=False,
+            ).values_list('dipendente_id', flat=True)
+        )
+        extra_ids = [did for did in prof_dip_ids if did and did not in seen_ids]
+        if extra_ids:
+            extra_dips = list(
+                Dipendente.objects.filter(pk__in=extra_ids)
+                .exclude(stato='INATTIVO')
+                .exclude(nome__iexact='GIORGIO', cognome__iexact='BORRINI')
+            )
+            base_dips.extend(extra_dips)
+    except Exception:
+        pass
+
+    priority_order = ['SIMONE', 'ROBERTA', 'GIORGIO', 'SONIA', 'GIAN CARLO', 'CONSUELO']
+
+    def _sort_key(d):
+        n_up = (d.nome or '').strip().upper()
+        idx = priority_order.index(n_up) if n_up in priority_order else 99
+        return (idx, d.cognome or '', d.nome or '')
+
+    base_dips.sort(key=_sort_key)
+    return base_dips
+
+
+def crea_timetracking_da_ore_extra(
+    dipendente,
+    cliente,
+    data_giorno,
+    ore_dec,
+    note='',
+    is_validated=True,
+    source='ADMIN',
+):
+    """
+    Crea Turno (senza usare get_or_create per evitare MultipleObjectsReturned),
+    AssegnazioneTurno e TimeTracking per ore extra inserite dal pannello Paghe
+    o approvate tramite richiesta di avvallo.
+    """
+    from datetime import time as dt_time
+    from .models import Cliente as ClienteModel, TimeTracking, Turno, AssegnazioneTurno
+
+    if not cliente:
+        last_tt = (
+            TimeTracking.objects.filter(
+                dipendente=dipendente,
+                assegnazione__cliente__isnull=False,
+            )
+            .order_by('-id')
+            .first()
+        )
+        if last_tt and last_tt.assegnazione and last_tt.assegnazione.cliente:
+            cliente = last_tt.assegnazione.cliente
+        else:
+            cliente = ClienteModel.objects.all().order_by('ragione_sociale').first()
+
+    if not cliente:
+        raise ValueError("Nessun cliente/cantiere disponibile.")
+
+    squadra = dipendente.squadre_appartenenza.first() or dipendente.squadre_capitanate.first()
+    turno = Turno.objects.filter(data=data_giorno, squadra=squadra).order_by('id').first()
+    if not turno:
+        turno = Turno.objects.create(data=data_giorno, squadra=squadra)
+
+    assign = AssegnazioneTurno.objects.filter(turno=turno, cliente=cliente).order_by('id').first()
+    if not assign:
+        assign = AssegnazioneTurno.objects.create(
+            turno=turno,
+            cliente=cliente,
+            orario_inizio_previsto=dt_time(8, 0),
+            orario_fine_previsto=dt_time(17, 0),
+            mansione_svolta="Turno inserito da Amministrazione (Report Cedolini Paghe)",
+        )
+
+    nota_finale = (note or '').strip() or "Ore inserite da calendario cedolini"
+    return TimeTracking.objects.create(
+        dipendente=dipendente,
+        assegnazione=assign,
+        ore_dichiarate=ore_dec,
+        is_validated=bool(is_validated),
+        note=nota_finale,
+        source=source,
+    )
+
+
+def build_keyboard_avvallo_ore_extra(richiesta):
+    """Costruisce la tastiera inline Telegram per Avvallo / Rifiuto / Modifica Ore Extra."""
+    import calendar
+    from django.conf import settings
+    from .utils_ore import format_ore_hhmm
+
+    base_url = getattr(settings, 'PUBLIC_BASE_URL', 'https://kandor.187.126.30.207.sslip.io').rstrip('/')
+    primo_mese = richiesta.data.replace(day=1).isoformat()
+    ultimo_day = calendar.monthrange(richiesta.data.year, richiesta.data.month)[1]
+    ultimo_mese = richiesta.data.replace(day=ultimo_day).isoformat()
+    ore_hhmm = format_ore_hhmm(richiesta.ore_richieste)
+
+    return {
+        'inline_keyboard': [
+            [
+                {
+                    'text': f"✅ Avvalla ({ore_hhmm})",
+                    'callback_data': f"avvalla_ore_extra_{richiesta.id}",
+                },
+                {
+                    'text': "❌ Rifiuta",
+                    'callback_data': f"rifiuta_ore_extra_{richiesta.id}",
+                },
+            ],
+            [
+                {
+                    'text': "✏️ Modifica Ore",
+                    'callback_data': f"modifica_ore_extra_{richiesta.id}",
+                }
+            ],
+            [
+                {
+                    'text': "🌐 Apri Report Paghe",
+                    'url': f"{base_url}/report-paghe/?data_inizio={primo_mese}&data_fine={ultimo_mese}&dipendente_id={richiesta.dipendente_id}",
+                }
+            ],
+        ]
+    }
+
+
+def invia_notifica_telegram_avvallo_ore_extra(richiesta):
+    """
+    Invia la notifica Telegram interattiva al Responsabile designato con i tasti
+    Avvalla / Rifiuta / Modifica e registra il messaggio in MessaggioChat.
+    """
+    from .models import MessaggioChat
+    from .utils_kandor_chat import send_telegram_message
+    from .utils_ore import format_ore_hhmm
+
+    resp = richiesta.responsabile
+    dip = richiesta.dipendente
+    cli = richiesta.cliente
+    giorni_nomi = ['Lunedì', 'Martedì', 'Mercoledì', 'Giovedì', 'Venerdì', 'Sabato', 'Domenica']
+    giorno_sett = giorni_nomi[richiesta.data.weekday()]
+    data_fmt = f"{giorno_sett} {richiesta.data.strftime('%d/%m/%Y')}"
+
+    ore_hhmm = format_ore_hhmm(richiesta.ore_richieste)
+    ore_dec_str = f"{float(richiesta.ore_richieste):.2f}".rstrip('0').rstrip('.')
+    if '.' not in ore_dec_str:
+        ore_dec_str = f"{float(richiesta.ore_richieste):.2f}"
+
+    richiedente = richiesta.richiesto_da_nome or (
+        f"{richiesta.richiesto_da.nome} {richiesta.richiesto_da.cognome}"
+        if richiesta.richiesto_da
+        else "Amministrazione"
+    )
+    nota_txt = (richiesta.note or '').strip() or "Nessuna motivazione specificata"
+
+    testo_tg = (
+        f"🕒 *RICHIESTA AVVALLO ORE EXTRA*\n\n"
+        f"Ciao *{_escape_tg_md(resp.nome)}*, ti è stato richiesto l'avvallo per inserire ore extra:\n\n"
+        f"👷 *Dipendente:* {_escape_tg_md(dip.cognome)} {_escape_tg_md(dip.nome)}\n"
+        f"📅 *Data:* {data_fmt}\n"
+        f"🏢 *Cantiere / Cliente:* {_escape_tg_md(cli.ragione_sociale)}\n"
+        f"⏱️ *Ore richieste:* *{ore_hhmm}* ({ore_dec_str}h)\n"
+        f"📝 *Motivazione:* {_escape_tg_md(nota_txt)}\n"
+        f"👤 *Richiesta da:* {_escape_tg_md(richiedente)}\n\n"
+        f"⚠️ _Le ore verranno registrate in paghe solo dopo il tuo avvallo._\n"
+        f"👇 *Scegli un'azione:*"
+    )
+    keyboard = build_keyboard_avvallo_ore_extra(richiesta)
+
+    sent_ok = False
+    if resp.telegram_chat_id:
+        sent_ok = bool(send_telegram_message(resp.telegram_chat_id, testo_tg, reply_markup=keyboard))
+        if sent_ok and not richiesta.notifica_telegram_inviata:
+            richiesta.notifica_telegram_inviata = True
+            richiesta.save(update_fields=['notifica_telegram_inviata'])
+
+    try:
+        MessaggioChat.objects.create(
+            dipendente=resp,
+            testo=testo_tg,
+            direzione='OUT',
+        )
+    except Exception:
+        pass
+
+    return sent_ok
+
+
+def crea_richiesta_avvallo_ore_extra(
+    dipendente,
+    cliente,
+    data_giorno,
+    ore_dec,
+    responsabile,
+    note='',
+    richiesto_da=None,
+    richiesto_da_nome='',
+    convalida_subito=True,
+):
+    """
+    Crea una RichiestaAvvalloOreExtra in stato IN_ATTESA (senza creare TimeTracking)
+    e invia subito la notifica Telegram al responsabile selezionato.
+    """
+    from .models import RichiestaAvvalloOreExtra
+    from .utils_ore import format_ore_hhmm
+
+    req = RichiestaAvvalloOreExtra.objects.create(
+        dipendente=dipendente,
+        cliente=cliente,
+        data=data_giorno,
+        ore_richieste=ore_dec,
+        note=(note or '').strip(),
+        convalida_subito=bool(convalida_subito),
+        responsabile=responsabile,
+        richiesto_da=richiesto_da,
+        richiesto_da_nome=(richiesto_da_nome or '').strip(),
+        stato='IN_ATTESA',
+    )
+
+    sent_ok = invia_notifica_telegram_avvallo_ore_extra(req)
+    ore_hhmm = format_ore_hhmm(ore_dec)
+    resp_nome = f"{responsabile.nome} {responsabile.cognome}"
+    if sent_ok:
+        msg = (
+            f"Richiesta di avvallo per {ore_hhmm} ({dipendente.cognome} {dipendente.nome} - "
+            f"{data_giorno.strftime('%d/%m/%Y')}) inviata via Telegram a {resp_nome}."
+        )
+    else:
+        msg = (
+            f"Richiesta di avvallo per {ore_hhmm} registrata per {resp_nome} "
+            f"(Telegram non configurato sul profilo del responsabile; visibile in Dashboard Portale)."
+        )
+
+    return {
+        'ok': True,
+        'richiesta': req,
+        'notifica_telegram_inviata': sent_ok,
+        'message': msg,
+    }
+
+
+def _notifica_esito_avvallo_ore_extra_al_richiedente(richiesta, esito_label):
+    """Notifica via Telegram chi ha inviato la richiesta (se diverso dal responsabile)."""
+    from .models import MessaggioChat
+    from .utils_kandor_chat import send_telegram_message
+    from .utils_ore import format_ore_hhmm
+
+    richiedente = richiesta.richiesto_da
+    if not richiedente or richiedente.id == richiesta.responsabile_id:
+        return False
+
+    resp_nome = f"{richiesta.responsabile.nome} {richiesta.responsabile.cognome}"
+    dip_nome = f"{richiesta.dipendente.cognome} {richiesta.dipendente.nome}"
+    data_fmt = richiesta.data.strftime('%d/%m/%Y')
+    ore_fin = richiesta.ore_approvate if richiesta.ore_approvate is not None else richiesta.ore_richieste
+    ore_str = format_ore_hhmm(ore_fin)
+    nota_r = (richiesta.nota_responsabile or '').strip()
+    nota_line = f"\n💬 *Nota responsabile:* {_escape_tg_md(nota_r)}" if nota_r else ""
+
+    if richiesta.stato == 'RIFIUTATA':
+        dettaglio_ore = f"⏱️ *Ore richieste:* {format_ore_hhmm(richiesta.ore_richieste)} (NON registrate)"
+    elif richiesta.stato == 'MODIFICATA_E_APPROVATA':
+        dettaglio_ore = (
+            f"⏱️ *Ore registrate:* *{ore_str}* "
+            f"(modificate da {format_ore_hhmm(richiesta.ore_richieste)})"
+        )
+    else:
+        dettaglio_ore = f"⏱️ *Ore registrate:* *{ore_str}*"
+
+    testo = (
+        f"{esito_label}\n\n"
+        f"👷 *Dipendente:* {_escape_tg_md(dip_nome)}\n"
+        f"📅 *Data:* {data_fmt}\n"
+        f"🏢 *Cantiere:* {_escape_tg_md(richiesta.cliente.ragione_sociale)}\n"
+        f"{dettaglio_ore}\n"
+        f"👔 *Responsabile:* {_escape_tg_md(resp_nome)}"
+        f"{nota_line}"
+    )
+
+    sent = False
+    if richiedente.telegram_chat_id:
+        sent = bool(send_telegram_message(richiedente.telegram_chat_id, testo))
+    try:
+        MessaggioChat.objects.create(dipendente=richiedente, testo=testo, direzione='OUT')
+    except Exception:
+        pass
+    return sent
+
+
+def approva_richiesta_avvallo_ore_extra(
+    richiesta_id,
+    ore_modificate=None,
+    nota_responsabile='',
+    source='PORTALE',
+    attore=None,
+):
+    """
+    Approva (o modifica e approva) una RichiestaAvvalloOreExtra in modo atomico e idempotente,
+    creando il TimeTracking corrispondente.
+    """
+    from decimal import Decimal
+    from django.db import transaction
+    from .models import RichiestaAvvalloOreExtra
+    from .utils_ore import parse_ore_input, format_ore_hhmm
+
+    nota_resp_clean = (nota_responsabile or '').strip()
+
+    with transaction.atomic():
+        req = (
+            RichiestaAvvalloOreExtra.objects.select_for_update()
+            .select_related('dipendente', 'cliente', 'responsabile', 'richiesto_da')
+            .filter(pk=int(richiesta_id))
+            .first()
+        )
+        if not req:
+            return {'ok': False, 'error': 'Richiesta di avvallo non trovata.'}
+
+        if req.stato != 'IN_ATTESA':
+            return {
+                'ok': False,
+                'already_processed': True,
+                'richiesta': req,
+                'error': f"Questa richiesta risulta già gestita ({req.get_stato_display()}).",
+            }
+
+        if ore_modificate is not None and str(ore_modificate).strip() != '':
+            try:
+                ore_finali = parse_ore_input(ore_modificate)
+            except ValueError:
+                return {'ok': False, 'error': 'Formato ore non valido. Usa es. 1:30 oppure 1.5.'}
+            if ore_finali is None or ore_finali <= Decimal('0') or ore_finali > Decimal('24'):
+                return {'ok': False, 'error': 'Le ore approvate devono essere maggiori di 0 e non superiori a 24.'}
+        else:
+            ore_finali = req.ore_richieste
+
+        is_modified = (ore_finali != req.ore_richieste)
+        resp_attore = attore or req.responsabile
+        resp_nome = f"{resp_attore.nome} {resp_attore.cognome}" if resp_attore else "Responsabile"
+
+        ore_orig_hhmm = format_ore_hhmm(req.ore_richieste)
+        ore_fin_hhmm = format_ore_hhmm(ore_finali)
+
+        if is_modified:
+            tag_avv = f"[Modificato da {ore_orig_hhmm} a {ore_fin_hhmm} e avvallato da {resp_nome}]"
+        else:
+            tag_avv = f"[Avvallato da {resp_nome}]"
+
+        parti_nota = []
+        if (req.note or '').strip():
+            parti_nota.append(req.note.strip())
+        parti_nota.append(tag_avv)
+        if nota_resp_clean:
+            parti_nota.append(f"Nota: {nota_resp_clean}")
+        nota_tt = " — ".join(parti_nota)
+
+        tt = crea_timetracking_da_ore_extra(
+            dipendente=req.dipendente,
+            cliente=req.cliente,
+            data_giorno=req.data,
+            ore_dec=ore_finali,
+            note=nota_tt,
+            is_validated=bool(req.convalida_subito),
+            source='ADMIN',
+        )
+
+        req.stato = 'MODIFICATA_E_APPROVATA' if is_modified else 'APPROVATA'
+        req.ore_approvate = ore_finali
+        req.timetracking = tt
+        if nota_resp_clean:
+            req.nota_responsabile = nota_resp_clean
+        req.data_risposta = timezone.now()
+        req.letto_da_richiedente = False
+        req.save(update_fields=[
+            'stato', 'ore_approvate', 'timetracking',
+            'nota_responsabile', 'data_risposta', 'letto_da_richiedente',
+        ])
+
+    # Notifica richiedente fuori dalla transazione
+    esito_lbl = (
+        "✏️ *ORE EXTRA MODIFICATE E AVVALLATE*"
+        if req.stato == 'MODIFICATA_E_APPROVATA'
+        else "✅ *ORE EXTRA AVVALLATE*"
+    )
+    _notifica_esito_avvallo_ore_extra_al_richiedente(req, esito_lbl)
+
+    return {
+        'ok': True,
+        'richiesta': req,
+        'timetracking': tt,
+        'is_modified': is_modified,
+        'ore_finali': ore_finali,
+        'ore_hhmm': ore_fin_hhmm,
+        'message': (
+            f"Ore extra ({ore_fin_hhmm}) {'modificate e ' if is_modified else ''}avvallate e registrate "
+            f"per {req.dipendente.cognome} {req.dipendente.nome} il {req.data.strftime('%d/%m/%Y')}."
+        ),
+    }
+
+
+def rifiuta_richiesta_avvallo_ore_extra(
+    richiesta_id,
+    nota_responsabile='',
+    source='PORTALE',
+    attore=None,
+):
+    """Rifiuta una RichiestaAvvalloOreExtra senza creare TimeTracking."""
+    from django.db import transaction
+    from .models import RichiestaAvvalloOreExtra
+
+    nota_resp_clean = (nota_responsabile or '').strip()
+
+    with transaction.atomic():
+        req = (
+            RichiestaAvvalloOreExtra.objects.select_for_update()
+            .select_related('dipendente', 'cliente', 'responsabile', 'richiesto_da')
+            .filter(pk=int(richiesta_id))
+            .first()
+        )
+        if not req:
+            return {'ok': False, 'error': 'Richiesta di avvallo non trovata.'}
+
+        if req.stato != 'IN_ATTESA':
+            return {
+                'ok': False,
+                'already_processed': True,
+                'richiesta': req,
+                'error': f"Questa richiesta risulta già gestita ({req.get_stato_display()}).",
+            }
+
+        req.stato = 'RIFIUTATA'
+        if nota_resp_clean:
+            req.nota_responsabile = nota_resp_clean
+        req.data_risposta = timezone.now()
+        req.letto_da_richiedente = False
+        req.save(update_fields=['stato', 'nota_responsabile', 'data_risposta', 'letto_da_richiedente'])
+
+    _notifica_esito_avvallo_ore_extra_al_richiedente(req, "❌ *ORE EXTRA RIFIUTATE*")
+
+    return {
+        'ok': True,
+        'richiesta': req,
+        'message': f"Richiesta di avvallo per {req.dipendente.cognome} {req.dipendente.nome} rifiutata.",
+    }
+
+
+def aggiorna_nota_rifiuto_avvallo_ore_extra(richiesta_id, nota_responsabile):
+    """Salva una motivazione aggiuntiva su una richiesta già rifiutata e notifica il richiedente."""
+    from .models import RichiestaAvvalloOreExtra
+
+    nota_clean = (nota_responsabile or '').strip()
+    req = (
+        RichiestaAvvalloOreExtra.objects.select_related('dipendente', 'cliente', 'responsabile', 'richiesto_da')
+        .filter(pk=int(richiesta_id))
+        .first()
+    )
+    if not req:
+        return {'ok': False, 'error': 'Richiesta non trovata.'}
+    if req.stato != 'RIFIUTATA':
+        return {'ok': False, 'error': 'La richiesta non è in stato rifiutata.'}
+
+    req.nota_responsabile = nota_clean
+    req.save(update_fields=['nota_responsabile'])
+    if nota_clean:
+        _notifica_esito_avvallo_ore_extra_al_richiedente(req, "📝 *MOTIVAZIONE RIFIUTO ORE EXTRA*")
+
+    return {'ok': True, 'richiesta': req}
+
+
+def annulla_richiesta_avvallo_ore_extra(richiesta_id):
+    """Annulla una richiesta in attesa prima che venga evasa."""
+    from django.db import transaction
+    from .models import RichiestaAvvalloOreExtra
+
+    with transaction.atomic():
+        req = RichiestaAvvalloOreExtra.objects.select_for_update().filter(pk=int(richiesta_id)).first()
+        if not req:
+            return {'ok': False, 'error': 'Richiesta non trovata.'}
+        if req.stato != 'IN_ATTESA':
+            return {'ok': False, 'error': f"Impossibile annullare: stato attuale {req.get_stato_display()}."}
+        req.stato = 'ANNULLATA'
+        req.data_risposta = timezone.now()
+        req.save(update_fields=['stato', 'data_risposta'])
+
+    return {'ok': True, 'richiesta': req, 'message': 'Richiesta di avvallo annullata.'}
+
+
+
 
 

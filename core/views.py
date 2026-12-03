@@ -4097,6 +4097,7 @@ from .views_paghe import (
     salva_modifica_cedolino_ajax,
     dettaglio_ore_giorno_ajax,
     salva_ore_giorno_ajax,
+    gestisci_avvallo_ore_extra_api,
     pdf_calendario_dipendente_view,
     invia_calendario_telegram_singolo_api,
     invia_calendari_telegram_massivo_api,

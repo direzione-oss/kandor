@@ -3689,6 +3689,318 @@ class InserimentoDirettoJollySostitutiTestCase(TestCase):
             self.assertEqual(resp_bad.status_code, 400, f"Valore {bad_val} avrebbe dovuto restituire 400")
 
 
+class TestAvvalloOreExtra(TestCase):
+    def setUp(self):
+        from django.contrib.auth.models import User
+        from core.models import Cliente, Dipendente
+
+        self.admin_user = User.objects.create_superuser('admin_avvallo', 'admin_avvallo@kandor.it', 'pass1234')
+        self.client.force_login(self.admin_user)
+        self.giorno = date(2026, 11, 10)
+        self.dip = Dipendente.objects.create(
+            nome='CRISTINA',
+            cognome='PIANTONI',
+            codice_fiscale='PNTCST85A41A794Z',
+            stato='ATTIVO',
+        )
+        self.resp = Dipendente.objects.create(
+            nome='SIMONE',
+            cognome='CORTINOVIS',
+            codice_fiscale='CRTSMN80A01A794W',
+            telegram_chat_id='99887766',
+            riceve_notifiche_messaggi=True,
+            stato='ATTIVO',
+        )
+        self.altro_dip = Dipendente.objects.create(
+            nome='LUCA',
+            cognome='BIANCHI',
+            codice_fiscale='BNCLCU85A01A794X',
+            telegram_chat_id='55443322',
+            stato='ATTIVO',
+        )
+        self.cliente = Cliente.objects.create(
+            ragione_sociale='KANDOR SOCIETA COOPERATIVA SOCIALE',
+            partita_iva='01234567890',
+        )
+
+    def test_dettaglio_e_invio_richiesta_avvallo_senza_registrazione_immediata(self):
+        from unittest.mock import patch
+        from core.models import RichiestaAvvalloOreExtra, TimeTracking
+
+        # 1. dettaglio_ore_giorno_ajax deve restituire responsabili e avvalli_ore_extra
+        res_det = self.client.get(
+            f'/report-paghe/dettaglio-giorno-ore/?dipendente_id={self.dip.id}&data={self.giorno.isoformat()}'
+        )
+        self.assertEqual(res_det.status_code, 200)
+        det = res_det.json()
+        self.assertTrue(det['success'])
+        self.assertIn('responsabili', det)
+        self.assertIn('avvalli_ore_extra', det)
+        resp_ids = [r['id'] for r in det['responsabili']]
+        self.assertIn(self.resp.id, resp_ids)
+
+        # 2. Invio con responsabile_avvallo_id: crea RichiestaAvvalloOreExtra, NON crea TimeTracking, invia Telegram
+        payload = {
+            'dipendente_id': self.dip.id,
+            'data': self.giorno.isoformat(),
+            'records': [],
+            'nuovo_record': {
+                'cliente_id': self.cliente.id,
+                'ore': '1:00',
+                'is_validated': True,
+                'note': 'ritiro materiale',
+                'responsabile_avvallo_id': self.resp.id,
+            },
+        }
+        with patch('core.utils_kandor_chat.send_telegram_message', return_value=True) as mock_tg:
+            res_save = self.client.post(
+                '/report-paghe/salva-ore-giorno/',
+                data=json.dumps(payload),
+                content_type='application/json',
+            )
+        self.assertEqual(res_save.status_code, 200)
+        data_save = res_save.json()
+        self.assertTrue(data_save['success'])
+        self.assertTrue(data_save['avvallo_creato'])
+        self.assertTrue(data_save['telegram_inviato'])
+        self.assertEqual(TimeTracking.objects.filter(dipendente=self.dip).count(), 0)
+
+        req = RichiestaAvvalloOreExtra.objects.get(pk=data_save['avvallo_id'])
+        self.assertEqual(req.stato, 'IN_ATTESA')
+        self.assertEqual(float(req.ore_richieste), 1.0)
+        self.assertTrue(req.notifica_telegram_inviata)
+        self.assertTrue(mock_tg.called)
+        kb = mock_tg.call_args.kwargs.get('reply_markup') or mock_tg.call_args[1].get('reply_markup')
+        callbacks = [btn['callback_data'] for row in kb['inline_keyboard'] for btn in row if 'callback_data' in btn]
+        self.assertIn(f"avvalla_ore_extra_{req.id}", callbacks)
+        self.assertIn(f"rifiuta_ore_extra_{req.id}", callbacks)
+        self.assertIn(f"modifica_ore_extra_{req.id}", callbacks)
+
+        # 3. Senza responsabile continua a registrare subito TimeTracking
+        payload_direct = {
+            'dipendente_id': self.dip.id,
+            'data': self.giorno.isoformat(),
+            'records': [],
+            'nuovo_record': {
+                'cliente_id': self.cliente.id,
+                'ore': '2:00',
+                'is_validated': True,
+                'note': 'ore dirette',
+            },
+        }
+        res_direct = self.client.post(
+            '/report-paghe/salva-ore-giorno/',
+            data=json.dumps(payload_direct),
+            content_type='application/json',
+        )
+        self.assertEqual(res_direct.status_code, 200)
+        self.assertFalse(res_direct.json()['avvallo_creato'])
+        self.assertEqual(TimeTracking.objects.filter(dipendente=self.dip).count(), 1)
+
+    def test_telegram_avvallo_idempotenza_e_autorizzazione(self):
+        from decimal import Decimal
+        from core.models import RichiestaAvvalloOreExtra, TimeTracking
+        from core.utils_kandor_chat import handle_telegram_callback
+
+        req = RichiestaAvvalloOreExtra.objects.create(
+            dipendente=self.dip,
+            cliente=self.cliente,
+            data=self.giorno,
+            ore_richieste=Decimal('1.00'),
+            note='ritiro materiale',
+            convalida_subito=True,
+            responsabile=self.resp,
+            stato='IN_ATTESA',
+        )
+
+        # Utente diverso non autorizzato
+        res_deny = handle_telegram_callback(self.altro_dip.telegram_chat_id, f"avvalla_ore_extra_{req.id}")
+        self.assertIn('Solo il Responsabile', res_deny['text'])
+        self.assertEqual(TimeTracking.objects.filter(dipendente=self.dip).count(), 0)
+
+        # Responsabile designato approva
+        res_ok = handle_telegram_callback(self.resp.telegram_chat_id, f"avvalla_ore_extra_{req.id}")
+        self.assertIn('CONFERMATO', res_ok['text'])
+        req.refresh_from_db()
+        self.assertEqual(req.stato, 'APPROVATA')
+        self.assertEqual(req.ore_approvate, Decimal('1.00'))
+        self.assertIsNotNone(req.timetracking)
+        self.assertEqual(req.timetracking.ore_dichiarate, Decimal('1.00'))
+        self.assertTrue(req.timetracking.is_validated)
+        self.assertIn('SIMONE CORTINOVIS', req.timetracking.note)
+
+        # Secondo click (idempotente: nessun duplicato)
+        res_dup = handle_telegram_callback(self.resp.telegram_chat_id, f"avvalla_ore_extra_{req.id}")
+        self.assertIn('già gestita', res_dup['text'])
+        self.assertEqual(TimeTracking.objects.filter(dipendente=self.dip).count(), 1)
+
+    def test_telegram_rifiuto_e_motivazione(self):
+        from decimal import Decimal
+        from core.models import RichiestaAvvalloOreExtra, TimeTracking
+        from core.utils_kandor_chat import handle_telegram_callback, handle_telegram_message
+
+        req = RichiestaAvvalloOreExtra.objects.create(
+            dipendente=self.dip,
+            cliente=self.cliente,
+            data=self.giorno,
+            ore_richieste=Decimal('1.00'),
+            note='ritiro materiale',
+            responsabile=self.resp,
+            stato='IN_ATTESA',
+        )
+
+        res_rif = handle_telegram_callback(self.resp.telegram_chat_id, f"rifiuta_ore_extra_{req.id}")
+        self.assertIn('RIFIUTATA', res_rif['text'])
+        req.refresh_from_db()
+        self.assertEqual(req.stato, 'RIFIUTATA')
+        self.assertIsNone(req.timetracking)
+        self.assertEqual(TimeTracking.objects.filter(dipendente=self.dip).count(), 0)
+
+        res_ask = handle_telegram_callback(self.resp.telegram_chat_id, f"nota_rifiuta_ore_extra_{req.id}")
+        self.assertIn('motivazione', res_ask['text'])
+        res_nota = handle_telegram_message(self.resp.telegram_chat_id, 'Ritiro non autorizzato')
+        self.assertIn('registrata', res_nota['text'])
+        req.refresh_from_db()
+        self.assertEqual(req.nota_responsabile, 'Ritiro non autorizzato')
+
+    def test_telegram_modifica_ore_libera_e_quick(self):
+        from decimal import Decimal
+        from core.models import RichiestaAvvalloOreExtra, TimeTracking
+        from core.utils_kandor_chat import handle_telegram_callback, handle_telegram_message, _TELEGRAM_STATE
+
+        # Flusso modifica testuale + nota
+        req1 = RichiestaAvvalloOreExtra.objects.create(
+            dipendente=self.dip,
+            cliente=self.cliente,
+            data=self.giorno,
+            ore_richieste=Decimal('1.00'),
+            note='ritiro materiale',
+            convalida_subito=True,
+            responsabile=self.resp,
+            stato='IN_ATTESA',
+        )
+        res_mod = handle_telegram_callback(self.resp.telegram_chat_id, f"modifica_ore_extra_{req1.id}")
+        self.assertIn('MODIFICA ORE EXTRA', res_mod['text'])
+
+        # Input invalido mantiene stato
+        res_bad = handle_telegram_message(self.resp.telegram_chat_id, 'ciao')
+        self.assertIn('Formato ore non riconosciuto', res_bad['text'])
+        self.assertEqual(_TELEGRAM_STATE.get(self.resp.telegram_chat_id, {}).get('action'), 'attesa_modifica_ore_extra')
+
+        # Input valido con nota
+        res_val = handle_telegram_message(self.resp.telegram_chat_id, "0:30 mezz'ora sufficiente")
+        self.assertIn('MODIFICATE E AVVALLATE', res_val['text'])
+        req1.refresh_from_db()
+        self.assertEqual(req1.stato, 'MODIFICATA_E_APPROVATA')
+        self.assertEqual(req1.ore_approvate, Decimal('0.50'))
+        self.assertEqual(req1.nota_responsabile, "mezz'ora sufficiente")
+        self.assertIsNotNone(req1.timetracking)
+        self.assertEqual(req1.timetracking.ore_dichiarate, Decimal('0.50'))
+
+        # Flusso quick button e annulla
+        req2 = RichiestaAvvalloOreExtra.objects.create(
+            dipendente=self.dip,
+            cliente=self.cliente,
+            data=self.giorno,
+            ore_richieste=Decimal('2.00'),
+            note='altro ritiro',
+            convalida_subito=True,
+            responsabile=self.resp,
+            stato='IN_ATTESA',
+        )
+        handle_telegram_callback(self.resp.telegram_chat_id, f"modifica_ore_extra_{req2.id}")
+        res_ann = handle_telegram_message(self.resp.telegram_chat_id, '/annulla')
+        self.assertIn('annullata', res_ann['text'])
+        req2.refresh_from_db()
+        self.assertEqual(req2.stato, 'IN_ATTESA')
+
+        res_quick = handle_telegram_callback(self.resp.telegram_chat_id, f"mod_ore_quick_{req2.id}_1:30")
+        self.assertIn('MODIFICATE E AVVALLATE', res_quick['text'])
+        req2.refresh_from_db()
+        self.assertEqual(req2.ore_approvate, Decimal('1.50'))
+        self.assertEqual(TimeTracking.objects.filter(dipendente=self.dip).count(), 2)
+
+    def test_portale_api_e_calcola_dataset_paghe(self):
+        from decimal import Decimal
+        from unittest.mock import patch
+        from core.models import RichiestaAvvalloOreExtra
+        from core.paghe_service import calcola_dataset_paghe
+
+        req = RichiestaAvvalloOreExtra.objects.create(
+            dipendente=self.dip,
+            cliente=self.cliente,
+            data=self.giorno,
+            ore_richieste=Decimal('1.50'),
+            note='ritiro materiale',
+            convalida_subito=True,
+            responsabile=self.resp,
+            richiesto_da=self.altro_dip,
+            stato='IN_ATTESA',
+        )
+
+        # In attesa: calendario mostra pending, ore_lavorate ancora 0
+        ds1 = calcola_dataset_paghe('2026-11-01', '2026-11-30', dipendente_id=self.dip.id, build_calendar=True)
+        item1 = ds1['report_list'][0]
+        self.assertEqual(item1['ore_lavorate'], 0.0)
+        self.assertEqual(item1['avvalli_pending_count'], 1)
+        giorno_cell = next(
+            d for w in item1['calendario_weeks'] for d in w if d.get('date') == self.giorno.isoformat()
+        )
+        self.assertEqual(giorno_cell['avvalli_pending_count'], 1)
+        self.assertEqual(giorno_cell['avvalli_pending_ore_hhmm'], '1:30')
+
+        # Modifica+approva via API portale (mock invio Telegram)
+        with patch('core.utils_kandor_chat.send_telegram_message', return_value=True):
+            res_api = self.client.post(
+                '/api/paghe/avvallo-ore-extra/',
+                data=json.dumps({
+                    'action': 'modifica',
+                    'richiesta_id': req.id,
+                    'ore': '1:00',
+                    'nota': 'OK da portale',
+                }),
+                content_type='application/json',
+            )
+        self.assertEqual(res_api.status_code, 200)
+        self.assertTrue(res_api.json()['ok'])
+
+        # Dopo l'avvallo: ore_lavorate = 1.0, pending = 0
+        ds2 = calcola_dataset_paghe('2026-11-01', '2026-11-30', dipendente_id=self.dip.id, build_calendar=True)
+        item2 = ds2['report_list'][0]
+        self.assertEqual(item2['ore_lavorate'], 1.0)
+        self.assertEqual(item2['ore_validate'], 1.0)
+        self.assertEqual(item2['avvalli_pending_count'], 0)
+
+        # Test segna_letto
+        res_letto = self.client.post(
+            '/api/paghe/avvallo-ore-extra/',
+            data=json.dumps({'action': 'segna_letto', 'richiesta_id': req.id}),
+            content_type='application/json',
+        )
+        self.assertEqual(res_letto.status_code, 200)
+        req.refresh_from_db()
+        self.assertTrue(req.letto_da_richiedente)
+
+        # Test annulla su una nuova richiesta
+        req_ann = RichiestaAvvalloOreExtra.objects.create(
+            dipendente=self.dip,
+            cliente=self.cliente,
+            data=self.giorno,
+            ore_richieste=Decimal('1.00'),
+            responsabile=self.resp,
+            stato='IN_ATTESA',
+        )
+        res_ann = self.client.post(
+            '/api/paghe/avvallo-ore-extra/',
+            data=json.dumps({'action': 'annulla', 'richiesta_id': req_ann.id}),
+            content_type='application/json',
+        )
+        self.assertEqual(res_ann.status_code, 200)
+        req_ann.refresh_from_db()
+        self.assertEqual(req_ann.stato, 'ANNULLATA')
+
+
+
 
 
 
