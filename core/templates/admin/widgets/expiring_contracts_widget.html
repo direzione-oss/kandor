@@ -1,10 +1,16 @@
 {% if has_expiring %}
 <div class="k-card" style="margin-bottom: 28px; border-left: 4px solid var(--danger);">
-    <div style="background: #0F172A; color: white; padding: 14px 20px; font-weight: 700; font-size: 0.95rem; display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid var(--danger);">
-        <span>⏰ Contratti in Scadenza (Prossimi 30 giorni)</span>
-        <span class="k-badge k-badge-danger">{{ contracts|length }} contratti</span>
+    <div style="background: #0F172A; color: white; padding: 14px 20px; font-weight: 700; font-size: 0.95rem; display: flex; justify-content: space-between; align-items: center; gap: 10px; border-bottom: 2px solid var(--danger); cursor: pointer; user-select: none;"
+        onclick="toggleWidget('contracts-content', this)">
+        <span style="display: inline-flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+            <span>⏰ Contratti in Scadenza (Prossimi 30 giorni)</span>
+            <span style="background: #EF4444; color: #FFFFFF; font-size: 0.74rem; font-weight: 800; padding: 3px 10px; border-radius: 999px;">
+                🔔 {{ contracts|length }} {% if contracts|length == 1 %}contratto{% else %}contratti{% endif %}
+            </span>
+        </span>
+        <span class="widget-toggle-icon" style="font-size: 0.85rem;">▶</span>
     </div>
-    <div style="padding: 0; overflow-x: auto;">
+    <div id="contracts-content" style="padding: 0; overflow-x: auto; display: none;">
         <table style="width: 100%; border-collapse: separate; border-spacing: 0;">
             <thead>
                 <tr>

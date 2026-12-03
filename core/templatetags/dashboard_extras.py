@@ -46,6 +46,11 @@ def unread_chat_badge():
         f'{count}</span>'
     )
 
+@register.simple_tag
+def unread_chat_count():
+    from core.models import MessaggioChat
+    return MessaggioChat.objects.filter(direzione='IN', letto=False).count()
+
 @register.inclusion_tag('admin/widgets/expiring_vehicles_widget.html')
 def expiring_vehicles_widget():
     today = timezone.now().date()
@@ -107,7 +112,12 @@ def expiring_vehicles_widget():
         any(a['date'] <= threshold_7 for a in v['alerts'])
         for v in processed_vehicles
     )
-    return {'vehicles': processed_vehicles, 'has_urgent_7days': has_urgent_7days}
+    total_alerts = sum(len(v['alerts']) for v in processed_vehicles)
+    return {
+        'vehicles': processed_vehicles,
+        'has_urgent_7days': has_urgent_7days,
+        'total_alerts': total_alerts,
+    }
 
 @register.inclusion_tag('admin/widgets/expiring_medical_visits_widget.html')
 def expiring_medical_visits_widget():
@@ -233,14 +243,16 @@ def upcoming_birthdays_widget():
     clients_birthdays.sort(key=lambda x: x['days_until'])
     
     # Flag: ci sono compleanni nei prossimi 7 giorni?
-    has_urgent_7days = any(
-        b['days_until'] <= 7 for b in employees_birthdays + clients_birthdays
-    )
+    all_bdays = employees_birthdays + clients_birthdays
+    has_urgent_7days = any(b['days_until'] <= 7 for b in all_bdays)
+    has_today = any(b['is_today'] for b in all_bdays)
     return {
         'employees_birthdays': employees_birthdays,
         'clients_birthdays': clients_birthdays,
-        'has_birthdays': bool(employees_birthdays or clients_birthdays),
+        'has_birthdays': bool(all_bdays),
         'has_urgent_7days': has_urgent_7days,
+        'has_today': has_today,
+        'total_birthdays': len(all_bdays),
     }
 
 
@@ -961,6 +973,19 @@ def procedure_dashboard_alerts_widget(context):
                     'ore_approvate_hhmm': format_ore_hhmm(ore_eff),
                 })
 
+        passi_visibili = [
+            item for item in passi_da_avvallare
+            if (not operatore or item.get('is_for_current_operatore') or (item.get('responsabile') and item['responsabile'].id == operatore.id))
+        ]
+        totale_avvisi = (
+            len(passi_visibili)
+            + len(passi_avvallati_per_responsabile)
+            + (len(mie_procedure_attive) if operatore else 0)
+            + len(avvalli_ore_extra_attesa)
+            + len(avvalli_ore_extra_esiti)
+        )
+        ha_urgenze_avvallo = bool(passi_visibili or avvalli_ore_extra_attesa)
+
         return {
             'operatore': operatore,
             'operatori_rapidi': operatori_rapidi,
@@ -969,6 +994,8 @@ def procedure_dashboard_alerts_widget(context):
             'mie_procedure_attive': mie_procedure_attive,
             'avvalli_ore_extra_attesa': avvalli_ore_extra_attesa,
             'avvalli_ore_extra_esiti': avvalli_ore_extra_esiti,
+            'totale_avvisi_procedure': totale_avvisi,
+            'ha_urgenze_avvallo': ha_urgenze_avvallo,
         }
     except Exception:
         return {
@@ -979,6 +1006,8 @@ def procedure_dashboard_alerts_widget(context):
             'mie_procedure_attive': [],
             'avvalli_ore_extra_attesa': [],
             'avvalli_ore_extra_esiti': [],
+            'totale_avvisi_procedure': 0,
+            'ha_urgenze_avvallo': False,
         }
 
 @register.inclusion_tag('admin/widgets/telegram_feed_widget.html')
@@ -987,12 +1016,12 @@ def telegram_feed_widget():
     from core.services import get_richieste_sostituzione_per_assenza
 
     # Ultime 10 Ore Lavorate inviate dai dipendenti (Telegram / WebApp)
-    latest_hours = TimeTracking.objects.filter(
+    latest_hours = list(TimeTracking.objects.filter(
         source__in=['TELEGRAM', 'WEBAPP'],
         ore_dichiarate__gt=0,
     ).select_related(
         'dipendente', 'assegnazione__cliente', 'assegnazione__turno__squadra'
-    ).order_by('-id')[:10]
+    ).order_by('-id')[:10])
 
     # Ultime 10 Assenze
     latest_absences = list(Assenza.objects.select_related('dipendente').order_by('-id')[:10])
@@ -1007,14 +1036,26 @@ def telegram_feed_widget():
         item.is_avvallata = item.stato_approvazione in ('APPROVATA_AMMINISTRAZIONE', 'APPROVATA') or item.is_processed
 
     # Ultime 10 Segnalazioni
-    latest_reports = Segnalazione.objects.select_related(
+    latest_reports = list(Segnalazione.objects.select_related(
         'dipendente'
-    ).order_by('-id')[:10]
+    ).order_by('-id')[:10])
+
+    ore_da_validare = sum(1 for h in latest_hours if not h.is_validated)
+    assenze_da_gestire = sum(
+        1 for a in latest_absences
+        if not (a.is_processed and a.tot_richieste_sost > 0 and a.coperte_sost == a.tot_richieste_sost)
+    )
+    segnalazioni_aperte = sum(1 for r in latest_reports if not r.risolto)
+    totale_da_vedere = ore_da_validare + assenze_da_gestire + segnalazioni_aperte
 
     return {
         'latest_hours': latest_hours,
         'latest_absences': latest_absences,
-        'latest_reports': latest_reports
+        'latest_reports': latest_reports,
+        'ore_da_validare': ore_da_validare,
+        'assenze_da_gestire': assenze_da_gestire,
+        'segnalazioni_aperte': segnalazioni_aperte,
+        'totale_da_vedere': totale_da_vedere,
     }
 
 @register.inclusion_tag('admin/widgets/expiring_contracts_widget.html')

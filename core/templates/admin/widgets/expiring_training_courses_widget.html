@@ -1,11 +1,16 @@
 {% if training_courses %}
-<div class="k-card" style="margin-bottom: 24px; border-top: 3px solid var(--warning);">
-    <div style="background: #0F172A; color: white; padding: 12px 18px; font-size: 0.9rem; font-weight: 700; display: flex; justify-content: space-between; align-items: center; cursor: pointer; user-select: none;"
+<div class="k-card" style="margin-bottom: 24px; border-top: 3px solid {% if has_urgent %}#DC2626{% else %}var(--warning){% endif %};">
+    <div style="background: #0F172A; color: white; padding: 12px 18px; font-size: 0.9rem; font-weight: 700; display: flex; justify-content: space-between; align-items: center; gap: 10px; cursor: pointer; user-select: none;"
         onclick="toggleWidget('training-courses-content', this)">
-        <span>🎓 Scadenze Corsi di Formazione (Prossimi 20 gg)</span>
-        <span id="courses-toggle-icon" style="font-size: 0.8rem;">{% if has_urgent %}▼{% else %}▶{% endif %}</span>
+        <span style="display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+            <span>🎓 Scadenze Corsi di Formazione (Prossimi 20 gg)</span>
+            <span style="background: {% if has_urgent %}#EF4444{% else %}#F59E0B{% endif %}; color: {% if has_urgent %}#FFFFFF{% else %}#0F172A{% endif %}; font-size: 0.72rem; font-weight: 800; padding: 2px 9px; border-radius: 999px;">
+                {% if has_urgent %}🚨{% else %}🔔{% endif %} {{ training_courses|length }} da vedere
+            </span>
+        </span>
+        <span id="courses-toggle-icon" class="widget-toggle-icon" style="font-size: 0.8rem;">▶</span>
     </div>
-    <div id="training-courses-content" style="padding: 0; {% if not has_urgent %}display: none;{% endif %}">
+    <div id="training-courses-content" style="padding: 0; display: none;">
         <table style="width: 100%; border-collapse: separate; border-spacing: 0;">
             <thead>
                 <tr>

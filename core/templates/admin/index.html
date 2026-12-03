@@ -322,6 +322,7 @@
     {% endif %}
 
     <!-- Sezione Operazioni Veloci (chiusa come standard per una pagina più pulita) -->
+    {% unread_chat_count as n_chat_non_letti %}
     <button type="button"
             id="toggleQuickOpsBtn"
             class="section-title-toggle"
@@ -330,6 +331,11 @@
             onclick="toggleOperazioniFrequenti()">
         <span class="section-toggle-arrow" aria-hidden="true">▸</span>
         <span class="section-title">Operazioni Frequenti</span>
+        {% if n_chat_non_letti and 'chat_telegram' in sezioni_abilitate_portale %}
+        <span style="background: #EF4444; color: #FFFFFF; font-size: 0.72rem; font-weight: 800; padding: 2px 9px; border-radius: 999px;">
+            💬 {{ n_chat_non_letti }} da leggere
+        </span>
+        {% endif %}
         <span class="section-toggle-hint" id="quickOpsHint">Apri</span>
     </button>
     <div id="quickOpsGrid" class="quick-ops-grid is-collapsed">
@@ -761,6 +767,20 @@
     {% endif %}
 </div>
 <script>
+function toggleWidget(id, header) {
+    var content = document.getElementById(id);
+    if (!content) return;
+    var icon = header ? (header.querySelector('.widget-toggle-icon') || header.querySelector('#tg-toggle-icon') || header.querySelector('span:last-child')) : null;
+    var openDisplay = content.getAttribute('data-display') || 'block';
+    if (content.style.display === 'none' || window.getComputedStyle(content).display === 'none') {
+        content.style.display = openDisplay;
+        if (icon) icon.textContent = '▼';
+    } else {
+        content.style.display = 'none';
+        if (icon) icon.textContent = '▶';
+    }
+}
+
 function toggleOperazioniFrequenti() {
     var grid = document.getElementById('quickOpsGrid');
     var btn = document.getElementById('toggleQuickOpsBtn');

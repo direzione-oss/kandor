@@ -4,37 +4,41 @@
     border: 2px solid #F43F5E;
     border-left: 8px solid #E11D48;
     border-radius: 14px;
-    padding: 18px 22px;
-    margin-bottom: 24px;
-    box-shadow: 0 6px 20px rgba(225, 29, 72, 0.12);
+    padding: 14px 20px;
+    margin-bottom: 20px;
+    box-shadow: 0 6px 20px rgba(225, 29, 72, 0.10);
 ">
-    <div style="display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 14px; margin-bottom: 14px;">
+    <div onclick="toggleWidget('alert-clienti-mancanti-body', this)"
+         style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; cursor: pointer; user-select: none;">
         <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
-            <div style="width: 44px; height: 44px; border-radius: 12px; background: #FFE4E6; color: #E11D48; display: flex; align-items: center; justify-content: center; font-size: 1.45rem; flex-shrink: 0; box-shadow: 0 2px 8px rgba(225,29,72,0.2);">
+            <div style="width: 38px; height: 38px; border-radius: 10px; background: #FFE4E6; color: #E11D48; display: flex; align-items: center; justify-content: center; font-size: 1.25rem; flex-shrink: 0;">
                 🧾
             </div>
-            <div>
-                <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-                    <h3 style="margin: 0; font-size: 1.15rem; font-weight: 800; color: #881337;">
-                        Promemoria Fatturazione Fine Mese: Dati Clienti Mancanti
-                    </h3>
-                    <span style="background: #E11D48; color: #FFFFFF; font-size: 0.76rem; font-weight: 800; padding: 3px 10px; border-radius: 999px; text-transform: uppercase; letter-spacing: 0.04em;">
-                        {{ totale_critici }} {% if totale_critici == 1 %}Cliente da completare{% else %}Clienti da completare{% endif %}
-                    </span>
-                </div>
-                <p style="margin: 4px 0 0 0; font-size: 0.86rem; color: #4C0519;">
-                    Recupera i dati obbligatori (Partita IVA / Codice Fiscale, Sede legale o Condizioni contrattuali) prima della chiusura contabile per poter emettere le fatture di fine mese.
-                </p>
+            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                <h3 style="margin: 0; font-size: 1rem; font-weight: 800; color: #881337;">
+                    Promemoria Fatturazione Fine Mese: Dati Clienti Mancanti
+                </h3>
+                <span style="background: #E11D48; color: #FFFFFF; font-size: 0.74rem; font-weight: 800; padding: 3px 10px; border-radius: 999px; text-transform: uppercase; letter-spacing: 0.04em;">
+                    🔔 {{ totale_critici }} {% if totale_critici == 1 %}da completare{% else %}da completare{% endif %}
+                </span>
             </div>
         </div>
-        <div>
-            <a href="{% url 'admin:core_cliente_changelist' %}?dati_fatturazione=incompleti" style="background: #E11D48; color: #FFFFFF !important; font-size: 0.8rem; font-weight: 700; padding: 7px 14px; border-radius: 8px; text-decoration: none; display: inline-flex; align-items: center; gap: 6px; box-shadow: 0 2px 8px rgba(225,29,72,0.3);">
-                📁 Gestisci in Anagrafica &rarr;
+        <div style="display: flex; align-items: center; gap: 10px;">
+            <a href="{% url 'admin:core_cliente_changelist' %}?dati_fatturazione=incompleti"
+               onclick="event.stopPropagation();"
+               style="background: #E11D48; color: #FFFFFF !important; font-size: 0.78rem; font-weight: 700; padding: 6px 12px; border-radius: 8px; text-decoration: none; display: inline-flex; align-items: center; gap: 5px;">
+                📁 Anagrafica &rarr;
             </a>
+            <span class="widget-toggle-icon" style="font-size: 0.85rem; font-weight: 800; color: #881337; background: #FFE4E6; padding: 4px 9px; border-radius: 6px;">▶</span>
         </div>
     </div>
 
-    <!-- Lista Clienti Critici -->
+    <div id="alert-clienti-mancanti-body" style="display: none; margin-top: 14px; padding-top: 12px; border-top: 1px solid #FECDD3;">
+        <p style="margin: 0 0 12px 0; font-size: 0.84rem; color: #4C0519;">
+            Recupera i dati obbligatori (Partita IVA / Codice Fiscale, Sede legale o Condizioni contrattuali) prima della chiusura contabile per poter emettere le fatture di fine mese.
+        </p>
+
+        <!-- Lista Clienti Critici -->
     <div style="display: flex; flex-direction: column; gap: 10px;">
         {% for item in clienti_critici %}
         <div style="background: #FFFFFF; border: 1.5px solid #FECDD3; border-radius: 10px; padding: 12px 16px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;">
@@ -99,5 +103,6 @@
         </div>
     </details>
     {% endif %}
+    </div>
 </div>
 {% endif %}

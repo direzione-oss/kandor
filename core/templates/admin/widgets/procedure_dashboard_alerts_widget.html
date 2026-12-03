@@ -1,4 +1,23 @@
-<div style="margin-bottom: 22px;">
+{% if totale_avvisi_procedure > 0 %}
+<div style="margin-bottom: 20px; background: #FFFBEB; border: 2px solid {% if ha_urgenze_avvallo %}#F59E0B{% else %}#FDE68A{% endif %}; border-left: 6px solid {% if ha_urgenze_avvallo %}#DC2626{% else %}#D97706{% endif %}; border-radius: 14px; overflow: hidden; box-shadow: 0 4px 14px rgba(217,119,6,0.10);">
+    <div onclick="toggleWidget('procedure-alerts-body', this)"
+         style="padding: 13px 18px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; cursor: pointer; user-select: none;">
+        <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+            <span style="font-size: 0.96rem; font-weight: 800; color: #78350F;">
+                📋 Procedure &amp; Richieste di Avvallo
+            </span>
+            <span style="background: {% if ha_urgenze_avvallo %}#DC2626{% else %}#D97706{% endif %}; color: #FFFFFF; font-size: 0.74rem; font-weight: 800; padding: 3px 10px; border-radius: 999px;">
+                🔔 {{ totale_avvisi_procedure }} da vedere
+            </span>
+            {% if operatore %}
+            <span style="font-size: 0.76rem; font-weight: 700; color: #475569; background: #FFFFFF; border: 1px solid #E2E8F0; padding: 2px 9px; border-radius: 999px;">
+                👤 {{ operatore.nome }} {{ operatore.cognome }}
+            </span>
+            {% endif %}
+        </div>
+        <span class="widget-toggle-icon" style="font-size: 0.85rem; font-weight: 800; color: #78350F; background: #FEF3C7; padding: 4px 9px; border-radius: 6px;">▶</span>
+    </div>
+    <div id="procedure-alerts-body" style="display: none; padding: 0 18px 14px 18px; border-top: 1px solid #FDE68A; padding-top: 14px;">
     {% if operatore %}
     <div style="background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 12px; padding: 10px 16px; margin-bottom: 14px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;">
         <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
@@ -251,7 +270,9 @@
         {% endfor %}
     </div>
     {% endif %}
+    </div>
 </div>
+{% endif %}
 
 <script>
 async function confermaAvvalloDashboard(avvalloId, nomeCollega) {

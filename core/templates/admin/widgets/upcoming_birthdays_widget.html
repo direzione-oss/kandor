@@ -1,11 +1,16 @@
 {% if has_birthdays %}
-<div class="k-card" style="margin-bottom: 24px; border-top: 3px solid #3B82F6;">
-    <div style="background: #0F172A; color: white; padding: 12px 18px; font-size: 0.9rem; font-weight: 700; display: flex; justify-content: space-between; align-items: center; cursor: pointer; user-select: none;"
+<div class="k-card" style="margin-bottom: 24px; border-top: 3px solid {% if has_today %}#F59E0B{% else %}#3B82F6{% endif %};">
+    <div style="background: #0F172A; color: white; padding: 12px 18px; font-size: 0.9rem; font-weight: 700; display: flex; justify-content: space-between; align-items: center; gap: 10px; cursor: pointer; user-select: none;"
         onclick="toggleWidget('birthdays-content', this)">
-        <span>🎂 Compleanni in Arrivo (20 giorni)</span>
-        <span id="bday-toggle-icon" style="font-size: 0.8rem;">{% if has_urgent_7days %}▼{% else %}▶{% endif %}</span>
+        <span style="display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+            <span>🎂 Compleanni in Arrivo (20 giorni)</span>
+            <span style="background: {% if has_today %}#F59E0B{% else %}#3B82F6{% endif %}; color: {% if has_today %}#0F172A{% else %}#FFFFFF{% endif %}; font-size: 0.72rem; font-weight: 800; padding: 2px 9px; border-radius: 999px;">
+                {% if has_today %}🎉 OGGI! ({{ total_birthdays }}){% else %}🔔 {{ total_birthdays }} da vedere{% endif %}
+            </span>
+        </span>
+        <span id="bday-toggle-icon" class="widget-toggle-icon" style="font-size: 0.8rem;">▶</span>
     </div>
-    <div id="birthdays-content" style="padding: 0; {% if not has_urgent_7days %}display: none;{% endif %}">
+    <div id="birthdays-content" style="padding: 0; display: none;">
         <table style="width: 100%; border-collapse: separate; border-spacing: 0;">
             <tbody>
                 <!-- DIPENDENTI -->
