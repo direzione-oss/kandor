@@ -2052,7 +2052,6 @@ def approva_richiesta_avvallo_ore_extra(
     with transaction.atomic():
         req = (
             RichiestaAvvalloOreExtra.objects.select_for_update()
-            .select_related('dipendente', 'cliente', 'responsabile', 'richiesto_da')
             .filter(pk=int(richiesta_id))
             .first()
         )
@@ -2156,7 +2155,6 @@ def rifiuta_richiesta_avvallo_ore_extra(
     with transaction.atomic():
         req = (
             RichiestaAvvalloOreExtra.objects.select_for_update()
-            .select_related('dipendente', 'cliente', 'responsabile', 'richiesto_da')
             .filter(pk=int(richiesta_id))
             .first()
         )
