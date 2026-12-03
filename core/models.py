@@ -911,7 +911,7 @@ class TimeTracking(models.Model):
     
     check_in = models.DateTimeField(null=True, blank=True)
     check_out = models.DateTimeField(null=True, blank=True)
-    ore_dichiarate = models.DecimalField(max_digits=4, decimal_places=1, null=True, blank=True, verbose_name="Ore Dichiarate", help_text="Ore inserite dal dipendente")
+    ore_dichiarate = models.DecimalField(max_digits=5, decimal_places=2, null=True, blank=True, verbose_name="Ore Dichiarate", help_text="Ore inserite dal dipendente")
     
     note = models.TextField(blank=True)
     

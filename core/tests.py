@@ -3492,6 +3492,164 @@ class CinqueMigliorieTestCase(TestCase):
         call_command('run_scheduler', once=True, force=True)
 
 
+class InserimentoDirettoJollySostitutiTestCase(TestCase):
+    """Test completi per l'Inserimento Diretto ore (Jolly e Sostituti) da Bot Telegram e sezione web dedicata."""
+
+    def setUp(self):
+        from core.models import Dipendente, Cliente, Squadra
+
+        self.jolly = Dipendente.objects.create(
+            nome="Luca",
+            cognome="Jolly",
+            codice_fiscale="JLLLCU90A01B157A",
+            telegram_chat_id="100100100",
+            stato="ATTIVO",
+            is_jolly=True,
+            is_sostituto=False,
+        )
+        self.sostituto = Dipendente.objects.create(
+            nome="Sara",
+            cognome="Sostituta",
+            codice_fiscale="SSTSRA92B02B157B",
+            telegram_chat_id="200200200",
+            stato="ATTIVO",
+            is_jolly=False,
+            is_sostituto=True,
+        )
+        self.collega = Dipendente.objects.create(
+            nome="Marco",
+            cognome="Collega",
+            codice_fiscale="CLLMRC88C03B157C",
+            telegram_chat_id="300300300",
+            stato="ATTIVO",
+            is_jolly=False,
+            is_sostituto=False,
+        )
+        # Squadra multi-persona di cui fa parte la sostituta (non deve essere toccata dall'inserimento diretto)
+        self.squadra_multi = Squadra.objects.create(nome="Squadra Doppia", caposquadra=self.sostituto)
+        self.squadra_multi.componenti.add(self.sostituto, self.collega)
+
+        self.cliente1 = Cliente.objects.create(
+            ragione_sociale="Azienda Alfa Srl",
+            indirizzo_sede="Via Roma 1, Bergamo",
+            ore_mensili_contratto=20,
+            importo_mensile_contratto=500,
+        )
+        self.cliente2 = Cliente.objects.create(
+            ragione_sociale="Studio Beta Snc",
+            indirizzo_sede="Via Verdi 10, Bergamo",
+            ore_mensili_contratto=10,
+            importo_mensile_contratto=300,
+        )
+
+    def test_pulsante_inserimento_diretto_solo_per_jolly_e_sostituti(self):
+        from core.utils_kandor_chat import get_turni_oggi_keyboard
+
+        # Jolly vede il pulsante Inserimento Diretto con web_app URL
+        kb_jolly = get_turni_oggi_keyboard(self.jolly)['inline_keyboard']
+        flat_jolly = [btn for row in kb_jolly for btn in row]
+        direct_jolly = [b for b in flat_jolly if 'Inserimento Diretto' in b.get('text', '')]
+        self.assertEqual(len(direct_jolly), 1)
+        self.assertIn('web_app', direct_jolly[0])
+        self.assertIn('/app/inserimento-diretto/?token=', direct_jolly[0]['web_app']['url'])
+
+        # Sostituto vede il pulsante Inserimento Diretto
+        kb_sost = get_turni_oggi_keyboard(self.sostituto)['inline_keyboard']
+        flat_sost = [btn for row in kb_sost for btn in row]
+        direct_sost = [b for b in flat_sost if 'Inserimento Diretto' in b.get('text', '')]
+        self.assertEqual(len(direct_sost), 1)
+
+        # Dipendente normale NON vede il pulsante Inserimento Diretto
+        kb_norm = get_turni_oggi_keyboard(self.collega)['inline_keyboard']
+        flat_norm = [btn for row in kb_norm for btn in row]
+        direct_norm = [b for b in flat_norm if 'Inserimento Diretto' in b.get('text', '')]
+        self.assertEqual(len(direct_norm), 0)
+
+    def test_pagina_e_salvataggio_inserimento_diretto_oggi_e_data(self):
+        from decimal import Decimal
+        from unittest.mock import patch
+        from core.security_service import generate_magic_token
+        from core.models import TimeTracking, AssegnazioneTurno
+        from core.utils_ore import format_ore_hhmm
+
+        tok_jolly = generate_magic_token(self.jolly.pk, self.jolly.codice_fiscale)
+
+        # 1. Apertura pagina dedicata (anche senza privacy_accettata)
+        resp_get = self.client.get(f'/app/inserimento-diretto/?token={tok_jolly}')
+        self.assertEqual(resp_get.status_code, 200)
+        self.assertContains(resp_get, 'Azienda Alfa Srl')
+        self.assertContains(resp_get, 'Studio Beta Snc')
+        self.assertContains(resp_get, 'Inserimento Diretto Ore')
+
+        # 2. Salvataggio ore su OGGI in formato ore:minuti (1:34 -> 1.57)
+        with patch('core.utils_kandor_chat.send_telegram_message') as mock_tg:
+            resp_post = self.client.post('/app/inserimento-diretto/salva/', {
+                'token': tok_jolly,
+                'cliente_id': str(self.cliente1.pk),
+                'modalita_giorno': 'oggi',
+                'ore_minuti': '1:34',
+                'note': 'Intervento straordinario',
+            })
+        self.assertEqual(resp_post.status_code, 200)
+        payload = resp_post.json()
+        self.assertTrue(payload['ok'])
+        self.assertEqual(payload['ore_hhmm'], '1:34')
+        self.assertTrue(mock_tg.called)
+
+        tt = TimeTracking.objects.get(dipendente=self.jolly, assegnazione__cliente=self.cliente1)
+        self.assertEqual(tt.ore_dichiarate, Decimal('1.57'))
+        self.assertEqual(format_ore_hhmm(tt.ore_dichiarate), '1:34')
+        self.assertFalse(tt.is_validated)
+
+        # 3. Salvataggio ore su DATA SPECIFICA per Sostituto (non deve toccare la squadra multi-persona)
+        tok_sost = generate_magic_token(self.sostituto.pk, self.sostituto.codice_fiscale)
+        with patch('core.utils_kandor_chat.send_telegram_message'):
+            resp_post2 = self.client.post('/app/inserimento-diretto/salva/', {
+                'token': tok_sost,
+                'cliente_id': str(self.cliente2.pk),
+                'modalita_giorno': 'data',
+                'data_giorno': '2026-12-01',
+                'ore_minuti': '2:45',
+                'note': 'Copertura urgente',
+            })
+        self.assertEqual(resp_post2.status_code, 200)
+        payload2 = resp_post2.json()
+        self.assertTrue(payload2['ok'])
+        self.assertEqual(payload2['ore_hhmm'], '2:45')
+        self.assertEqual(payload2['data_str'], '01/12/2026')
+
+        tt2 = TimeTracking.objects.get(dipendente=self.sostituto, assegnazione__cliente=self.cliente2)
+        self.assertEqual(tt2.ore_dichiarate, Decimal('2.75'))
+        # Verifica che la squadra usata sia individuale e NON la Squadra Doppia
+        self.assertNotEqual(tt2.assegnazione.turno.squadra_id, self.squadra_multi.pk)
+        self.assertEqual(TimeTracking.objects.filter(dipendente=self.collega).count(), 0)
+        self.assertEqual(AssegnazioneTurno.objects.filter(turno__squadra=self.squadra_multi).count(), 0)
+
+    def test_validazioni_permessi_e_formato_ore_minuti(self):
+        from core.security_service import generate_magic_token
+
+        # Dipendente normale bloccato (403)
+        tok_norm = generate_magic_token(self.collega.pk, self.collega.codice_fiscale)
+        resp_forb = self.client.post('/app/inserimento-diretto/salva/', {
+            'token': tok_norm,
+            'cliente_id': str(self.cliente1.pk),
+            'modalita_giorno': 'oggi',
+            'ore_minuti': '2:00',
+        })
+        self.assertEqual(resp_forb.status_code, 403)
+
+        # Formato ore non valido (minuti >= 60 o 0:00) -> 400
+        tok_jolly = generate_magic_token(self.jolly.pk, self.jolly.codice_fiscale)
+        for bad_val in ('1:90', '0:00', 'abc', '25:00'):
+            resp_bad = self.client.post('/app/inserimento-diretto/salva/', {
+                'token': tok_jolly,
+                'cliente_id': str(self.cliente1.pk),
+                'modalita_giorno': 'oggi',
+                'ore_minuti': bad_val,
+            })
+            self.assertEqual(resp_bad.status_code, 400, f"Valore {bad_val} avrebbe dovuto restituire 400")
+
+
 
 
 

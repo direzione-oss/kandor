@@ -225,3 +225,163 @@ def registra_timbratura_gps(
             'is_near': is_near,
             'assign_id': assign.id,
         }
+
+
+def get_or_create_squadra_individuale(dipendente):
+    """
+    Restituisce una squadra esclusivamente individuale per il dipendente (senza altri colleghi),
+    così che un inserimento diretto Jolly/Sostituto non impatti eventuali squadre multi-operatore.
+    """
+    from .models import Squadra
+
+    candidate = list(Squadra.objects.filter(caposquadra=dipendente).prefetch_related('componenti'))
+    singole = [
+        sq for sq in candidate
+        if not any(c.pk != dipendente.pk for c in sq.componenti.all())
+    ]
+    if singole:
+        nome_pref = f"SINGOLO {dipendente.cognome} {dipendente.nome}".strip().upper()
+        for sq in singole:
+            if (sq.nome or '').strip().upper() == nome_pref:
+                return sq
+        return singole[0]
+
+    nome_singolo = f"SINGOLO {dipendente.cognome} {dipendente.nome}".strip()
+    squadra = Squadra.objects.create(
+        nome=nome_singolo,
+        caposquadra=dipendente,
+    )
+    squadra.componenti.add(dipendente)
+    return squadra
+
+
+def registra_ore_inserimento_diretto(
+    dipendente,
+    cliente,
+    data_turno: date,
+    ore_dec: Decimal,
+    note: str = '',
+    source: str = 'TELEGRAM',
+    notifica_telegram: bool = True,
+) -> Dict[str, Any]:
+    """
+    Registra ore con inserimento diretto (senza turno precompilato) per operatori Jolly e Sostituti.
+    Crea o riutilizza la squadra individuale, il Turno della data scelta, l'AssegnazioneTurno
+    per il cliente selezionato e salva il TimeTracking con precisione ore:minuti.
+    """
+    from django.db import transaction
+    from .models import Turno, AssegnazioneTurno, TimeTracking
+    from .utils_ore import format_ore_hhmm, format_ore_estese
+
+    if not dipendente or not (getattr(dipendente, 'is_jolly', False) or getattr(dipendente, 'is_sostituto', False)):
+        return {
+            'ok': False,
+            'error': 'Funzione riservata esclusivamente agli operatori Jolly e Sostituti.',
+        }
+
+    if not cliente:
+        return {'ok': False, 'error': 'Seleziona un cliente valido.'}
+
+    if not data_turno:
+        return {'ok': False, 'error': 'Seleziona una data valida.'}
+
+    if ore_dec is None or ore_dec <= 0 or ore_dec > Decimal('24.00'):
+        return {'ok': False, 'error': 'Inserisci una durata valida tra 0:01 e 24:00 (formato ore:minuti).'}
+
+    ruoli = []
+    if getattr(dipendente, 'is_jolly', False):
+        ruoli.append('Jolly')
+    if getattr(dipendente, 'is_sostituto', False):
+        ruoli.append('Sostituto')
+    ruolo_lbl = '/'.join(ruoli) or 'Operatore'
+
+    minuti_tot = max(1, int(round(float(ore_dec) * 60)))
+    if minuti_tot >= 24 * 60:
+        minuti_tot = 23 * 60 + 59
+    if 8 * 60 + minuti_tot <= 23 * 60 + 59:
+        t_inizio = time(8, 0)
+    else:
+        t_inizio = time(0, 0)
+    t_fine = (datetime.combine(data_turno, t_inizio) + timedelta(minutes=minuti_tot)).time()
+
+    note_clean = (note or '').strip()
+    nota_tt = f"Inserimento diretto ({ruolo_lbl})"
+    if note_clean:
+        nota_tt += f" — {note_clean}"
+
+    with transaction.atomic():
+        squadra = get_or_create_squadra_individuale(dipendente)
+        turno, _ = Turno.objects.get_or_create(
+            data=data_turno,
+            squadra=squadra,
+        )
+
+        assign = AssegnazioneTurno.objects.filter(turno=turno, cliente=cliente).first()
+        if not assign:
+            assign = AssegnazioneTurno.objects.create(
+                turno=turno,
+                cliente=cliente,
+                orario_inizio_previsto=t_inizio,
+                orario_fine_previsto=t_fine,
+                ore_previste_contratto=ore_dec,
+                mansione_svolta=f"Inserimento diretto ({ruolo_lbl})",
+            )
+        else:
+            if (assign.mansione_svolta or '').startswith('Inserimento diretto'):
+                assign.orario_inizio_previsto = t_inizio
+                assign.orario_fine_previsto = t_fine
+                assign.ore_previste_contratto = ore_dec
+                assign.save(update_fields=['orario_inizio_previsto', 'orario_fine_previsto', 'ore_previste_contratto'])
+
+        assign.dipendenti_esclusi.remove(dipendente)
+
+        tt, created = TimeTracking.objects.update_or_create(
+            dipendente=dipendente,
+            assegnazione=assign,
+            defaults={
+                'ore_dichiarate': ore_dec,
+                'source': source,
+                'note': nota_tt,
+                'is_validated': False,
+            },
+        )
+
+    ore_hhmm = format_ore_hhmm(ore_dec)
+    ore_estese = format_ore_estese(ore_dec)
+    data_str = data_turno.strftime('%d/%m/%Y')
+    azione = "registrate" if created else "aggiornate"
+
+    if notifica_telegram and getattr(dipendente, 'telegram_chat_id', None):
+        try:
+            from .utils_kandor_chat import send_telegram_message, get_main_menu
+            msg_tg = (
+                f"✅ *Inserimento Diretto Completato!*\n\n"
+                f"🏢 Cliente: *{cliente.ragione_sociale}*\n"
+                f"📅 Data: *{data_str}*\n"
+                f"⏱ Ore {azione}: *{ore_hhmm}* ({ore_estese})"
+            )
+            if note_clean:
+                msg_tg += f"\n📝 Note: _{note_clean}_"
+            msg_tg += "\n\nLe ore sono state inviate all'ufficio per la validazione. 👍"
+            send_telegram_message(
+                dipendente.telegram_chat_id,
+                msg_tg,
+                reply_markup=get_main_menu(dipendente),
+            )
+        except Exception as exc:
+            logger.warning(f"Errore invio conferma Telegram inserimento diretto: {exc}")
+
+    return {
+        'ok': True,
+        'created': created,
+        'timetracking_id': tt.id,
+        'assegnazione_id': assign.id,
+        'cliente_nome': cliente.ragione_sociale,
+        'data_str': data_str,
+        'data_iso': data_turno.isoformat(),
+        'ore_hhmm': ore_hhmm,
+        'ore_estese': ore_estese,
+        'ore_decimali': float(ore_dec),
+        'note': note_clean,
+        'message': f"✅ Ore {azione}: {ore_hhmm} ({ore_estese}) presso {cliente.ragione_sociale} il {data_str}.",
+    }

@@ -8,6 +8,7 @@ from django.shortcuts import render, get_object_or_404
 from django.utils import timezone
 from django.db.models import Q
 from django.views.decorators.clickjacking import xframe_options_exempt
+from django.views.decorators.csrf import csrf_exempt
 
 from .models import (
     Dipendente,
@@ -67,8 +68,8 @@ def _get_photo_url(dip):
 
 
 def _get_logged_dipendente(request):
-    # 1. Permetti accesso prioritario tramite Magic Link firmato (?token=...)
-    token_q = (request.GET.get('token') or '').strip()
+    # 1. Permetti accesso prioritario tramite Magic Link firmato (?token=... o POST token)
+    token_q = (request.GET.get('token') or request.POST.get('token') or '').strip()
     if token_q:
         from .security_service import verify_magic_token
         dip_id, cf_token = verify_magic_token(token_q)
@@ -1239,3 +1240,178 @@ self.addEventListener('fetch', (event) => {
     response = HttpResponse(js, content_type="application/javascript")
     response["Service-Worker-Allowed"] = "/app/"
     return response
+
+
+@xframe_options_exempt
+def dipendente_inserimento_diretto_view(request):
+    """
+    Sezione dedicata all'Inserimento Diretto delle ore per operatori Jolly e Sostituti,
+    apribile direttamente dal Bot Telegram (Mini App) o dalla Web App /app/.
+    Consente di selezionare il cliente da tendina, il giorno (Oggi o Data) e le ore in formato ore:minuti.
+    """
+    dip = _get_logged_dipendente(request)
+    if not dip:
+        return HttpResponseRedirect('/app/login/')
+
+    from .security_service import generate_magic_token
+    from .utils_ore import format_ore_hhmm, format_ore_estese
+
+    today = timezone.localdate()
+    yesterday = today - timedelta(days=1)
+    GIORNI_SETT = ['Lunedì', 'Martedì', 'Mercoledì', 'Giovedì', 'Venerdì', 'Sabato', 'Domenica']
+    today_str = f"{GIORNI_SETT[today.weekday()]} {today.strftime('%d/%m/%Y')}"
+
+    is_autorizzato = bool(getattr(dip, 'is_jolly', False) or getattr(dip, 'is_sostituto', False))
+    ruoli_badges = []
+    if getattr(dip, 'is_jolly', False):
+        ruoli_badges.append('Jolly')
+    if getattr(dip, 'is_sostituto', False):
+        ruoli_badges.append('Sostituto')
+
+    tutti_clienti = list(Cliente.objects.all().order_by('ragione_sociale'))
+
+    # Clienti recenti su cui questo operatore ha lavorato negli ultimi 60 giorni
+    clienti_recenti_ids = []
+    seen_recent = set()
+    recent_tts = (
+        TimeTracking.objects.filter(
+            dipendente=dip,
+            assegnazione__turno__data__gte=today - timedelta(days=60),
+            assegnazione__cliente__isnull=False,
+        )
+        .select_related('assegnazione__cliente')
+        .order_by('-assegnazione__turno__data', '-id')[:40]
+    )
+    clienti_recenti = []
+    for rtt in recent_tts:
+        cli = rtt.assegnazione.cliente
+        if cli.id not in seen_recent:
+            seen_recent.add(cli.id)
+            clienti_recenti.append(cli)
+            clienti_recenti_ids.append(cli.id)
+            if len(clienti_recenti) >= 8:
+                break
+
+    # Ultimi inserimenti registrati dal dipendente (ultimi 15 giorni / max 10 record)
+    ultimi_tt = list(
+        TimeTracking.objects.filter(dipendente=dip)
+        .select_related('assegnazione__cliente', 'assegnazione__turno')
+        .order_by('-assegnazione__turno__data', '-id')[:10]
+    )
+    ultimi_inserimenti = []
+    for tt in ultimi_tt:
+        if not tt.assegnazione or not tt.assegnazione.turno or not tt.assegnazione.cliente:
+            continue
+        ultimi_inserimenti.append({
+            'id': tt.id,
+            'cliente_nome': tt.assegnazione.cliente.ragione_sociale,
+            'data_str': tt.assegnazione.turno.data.strftime('%d/%m/%Y'),
+            'data_iso': tt.assegnazione.turno.data.isoformat(),
+            'ore_hhmm': format_ore_hhmm(tt.ore_dichiarate, include_zero=False) or '0:00',
+            'ore_estese': format_ore_estese(tt.ore_dichiarate),
+            'is_validated': tt.is_validated,
+            'note': tt.note or '',
+        })
+
+    magic_token = ''
+    if dip.codice_fiscale:
+        magic_token = generate_magic_token(dip.pk, dip.codice_fiscale)
+
+    context = {
+        'dipendente': dip,
+        'is_autorizzato': is_autorizzato,
+        'ruoli_badges': ruoli_badges,
+        'today_iso': today.isoformat(),
+        'yesterday_iso': yesterday.isoformat(),
+        'today_str': today_str,
+        'tutti_clienti': tutti_clienti,
+        'clienti_recenti': clienti_recenti,
+        'ultimi_inserimenti': ultimi_inserimenti,
+        'magic_token': magic_token,
+        'app_url': f"/app/?token={magic_token}" if magic_token else "/app/",
+    }
+    response = render(request, 'core/dipendente_inserimento_diretto.html', context)
+    response['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0'
+    response['Pragma'] = 'no-cache'
+    return response
+
+
+@csrf_exempt
+@xframe_options_exempt
+def dipendente_inserimento_diretto_salva_view(request):
+    """Endpoint POST AJAX per salvare un Inserimento Diretto ore (Jolly/Sostituti)."""
+    if request.method != 'POST':
+        return JsonResponse({'ok': False, 'error': 'Metodo non consentito.'}, status=405)
+
+    dip = _get_logged_dipendente(request)
+    if not dip:
+        return JsonResponse({
+            'ok': False,
+            'error': 'Sessione scaduta. Riapri "Inserimento Diretto" dal Bot Telegram.',
+        }, status=401)
+
+    if not (getattr(dip, 'is_jolly', False) or getattr(dip, 'is_sostituto', False)):
+        return JsonResponse({
+            'ok': False,
+            'error': 'Funzione riservata esclusivamente agli operatori Jolly e Sostituti.',
+        }, status=403)
+
+    cliente_id_raw = (request.POST.get('cliente_id') or '').strip()
+    modalita_giorno = (request.POST.get('modalita_giorno') or 'oggi').strip().lower()
+    data_str = (request.POST.get('data_giorno') or '').strip()
+    ore_raw = (request.POST.get('ore_minuti') or '').strip()
+    note = (request.POST.get('note') or '').strip()
+
+    if not cliente_id_raw or not cliente_id_raw.isdigit():
+        return JsonResponse({'ok': False, 'error': 'Seleziona un cliente dalla tendina.'}, status=400)
+
+    cliente = Cliente.objects.filter(pk=int(cliente_id_raw)).first()
+    if not cliente:
+        return JsonResponse({'ok': False, 'error': 'Cliente selezionato non trovato.'}, status=404)
+
+    today = timezone.localdate()
+    if modalita_giorno == 'data':
+        if not data_str:
+            return JsonResponse({'ok': False, 'error': 'Seleziona una data valida.'}, status=400)
+        try:
+            data_turno = date.fromisoformat(data_str)
+        except ValueError:
+            return JsonResponse({'ok': False, 'error': 'Formato data non valido.'}, status=400)
+    else:
+        data_turno = today
+
+    import re as _re
+    from .utils_ore import parse_ore_input
+
+    # Validazione rigorosa formato ore:minuti (es. 0:30, 1:45, 4:00, 12:15)
+    m_hm = _re.match(r'^(\d{1,2}):(\d{2})$', ore_raw)
+    if not m_hm:
+        return JsonResponse({
+            'ok': False,
+            'error': 'Inserisci le ore nel formato ore:minuti (es. 4:00 oppure 1:30).',
+        }, status=400)
+
+    ore_int = int(m_hm.group(1))
+    min_int = int(m_hm.group(2))
+    if min_int >= 60 or (ore_int == 0 and min_int == 0) or ore_int > 24 or (ore_int == 24 and min_int > 0):
+        return JsonResponse({
+            'ok': False,
+            'error': 'Durata non valida: i minuti devono essere tra 00 e 59 e il totale tra 0:01 e 24:00.',
+        }, status=400)
+
+    ore_dec = parse_ore_input(f"{ore_int}:{min_int:02d}")
+    if not ore_dec or ore_dec <= 0:
+        return JsonResponse({'ok': False, 'error': 'Inserisci una durata maggiore di 0:00.'}, status=400)
+
+    from .turni_service import registra_ore_inserimento_diretto
+    res = registra_ore_inserimento_diretto(
+        dipendente=dip,
+        cliente=cliente,
+        data_turno=data_turno,
+        ore_dec=ore_dec,
+        note=note,
+        source='TELEGRAM',
+        notifica_telegram=True,
+    )
+    status_code = 200 if res.get('ok') else 400
+    return JsonResponse(res, status=status_code)

@@ -165,3 +165,12 @@ def get_dipendente_magic_url(dipendente, base_url: Optional[str] = None) -> str:
     token = generate_magic_token(dipendente.pk, dipendente.codice_fiscale)
     prefix = (base_url or getattr(settings, 'PUBLIC_BASE_URL', '')).rstrip('/')
     return f"{prefix}/app/?token={token}"
+
+
+def get_dipendente_inserimento_diretto_url(dipendente, base_url: Optional[str] = None) -> str:
+    """Restituisce l'URL sicuro con token firmato per la sezione Inserimento Diretto Ore (Jolly/Sostituti)."""
+    prefix = (base_url or getattr(settings, 'PUBLIC_BASE_URL', '')).rstrip('/')
+    if not dipendente or not dipendente.pk or not dipendente.codice_fiscale:
+        return f"{prefix}/app/inserimento-diretto/"
+    token = generate_magic_token(dipendente.pk, dipendente.codice_fiscale)
+    return f"{prefix}/app/inserimento-diretto/?token={token}"

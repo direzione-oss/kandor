@@ -1583,6 +1583,12 @@ def get_turni_oggi_keyboard(dipendente):
         
         if not keyboard:
             keyboard.append([{'text': '— Nessun turno oggi —', 'callback_data': 'menu_start'}])
+        if dipendente and (getattr(dipendente, 'is_jolly', False) or getattr(dipendente, 'is_sostituto', False)):
+            from django.conf import settings as _dj_settings
+            from .security_service import get_dipendente_inserimento_diretto_url
+            _base_url = getattr(_dj_settings, 'PUBLIC_BASE_URL', 'https://kandor.187.126.30.207.sslip.io').rstrip('/')
+            _direct_url = get_dipendente_inserimento_diretto_url(dipendente, base_url=_base_url)
+            keyboard.append([{'text': '➕ Inserimento Diretto', 'web_app': {'url': _direct_url}}])
         keyboard.append([{'text': '↩ Menu Principale', 'callback_data': 'menu_start'}])
         return {'inline_keyboard': keyboard}
     except Exception as e:
@@ -1949,8 +1955,13 @@ def handle_telegram_message(telegram_chat_id, text, sender_name="Utente"):
     
     # COMANDO /ore
     if clean_text == '/ore':
+        _msg_ore = (
+            "Seleziona il turno di oggi per cui registrare le ore, oppure tocca \"➕ Inserimento Diretto\" per inserire ore senza turno precompilato:"
+            if (dipendente and (getattr(dipendente, 'is_jolly', False) or getattr(dipendente, 'is_sostituto', False)))
+            else "Seleziona il turno di oggi per cui registrare le ore:"
+        )
         return {
-            'text': "Seleziona il turno di oggi per cui registrare le ore:",
+            'text': _msg_ore,
             'reply_markup': get_turni_oggi_keyboard(dipendente)
         }
     
@@ -2895,8 +2906,13 @@ def handle_telegram_callback(telegram_chat_id, callback_data, sender_name="Utent
     
     # Registra Ore -> mostra lista clienti
     if callback_data == 'menu_ore':
+        _msg_ore = (
+            "Seleziona il turno di oggi per cui registrare le ore, oppure tocca \"➕ Inserimento Diretto\" per inserire ore senza turno precompilato:"
+            if (dipendente and (getattr(dipendente, 'is_jolly', False) or getattr(dipendente, 'is_sostituto', False)))
+            else "Seleziona il turno di oggi per cui registrare le ore:"
+        )
         return {
-            'text': "Seleziona il turno di oggi per cui registrare le ore:",
+            'text': _msg_ore,
             'reply_markup': get_turni_oggi_keyboard(dipendente)
         }
     

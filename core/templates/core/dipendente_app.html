@@ -788,6 +788,14 @@
                 </div>
             {% endif %}
 
+            {% if dipendente.is_jolly or dipendente.is_sostituto %}
+            <div style="margin: 12px 0 18px 0;">
+                <a href="{% url 'dipendente_inserimento_diretto' %}" class="btn btn-primary" style="display:block; width:100%; text-align:center; text-decoration:none; background:linear-gradient(135deg, #FF6F00, #E65100); padding:13px 16px; border-radius:12px; font-weight:800; font-size:15px;">
+                    ➕ Inserimento Diretto Ore (Jolly / Sostituti)
+                </a>
+            </div>
+            {% endif %}
+
             <!-- Turni da Compilare (ultimi 31 giorni) -->
             <div class="section-title">
                 <span>📋 Turni da Compilare (Ultimi 31 Giorni)</span>

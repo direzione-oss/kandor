@@ -39,6 +39,8 @@ from .views_webapp import (
     dipendente_app_manifest_view,
     dipendente_app_sw_view,
     dipendente_app_icon_view,
+    dipendente_inserimento_diretto_view,
+    dipendente_inserimento_diretto_salva_view,
 )
 from .views_buste_paga import (
     buste_paga_view,
@@ -167,6 +169,8 @@ urlpatterns = [
     path('app/login/', dipendente_app_login_view, name='dipendente_app_login'),
     path('app/logout/', dipendente_app_logout_view, name='dipendente_app_logout'),
     path('app/action/', dipendente_app_action_view, name='dipendente_app_action'),
+    path('app/inserimento-diretto/', dipendente_inserimento_diretto_view, name='dipendente_inserimento_diretto'),
+    path('app/inserimento-diretto/salva/', dipendente_inserimento_diretto_salva_view, name='dipendente_inserimento_diretto_salva'),
     path('app/manifest.json', dipendente_app_manifest_view, name='dipendente_app_manifest'),
     path('app/sw.js', dipendente_app_sw_view, name='dipendente_app_sw'),
     path('app/icon.svg', dipendente_app_icon_view, name='dipendente_app_icon'),
