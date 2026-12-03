@@ -1649,8 +1649,8 @@ def _inizia_inserimento_diretto(dipendente, telegram_chat_id, page=0):
             'reply_markup': get_main_menu(dipendente)
         }
 
-    from .turni_service import get_clienti_programmazione_ricorrente_ids
-    ricorrenti_ids = get_clienti_programmazione_ricorrente_ids(dipendente)
+    from .turni_service import get_clienti_abbinati_ids
+    ricorrenti_ids = get_clienti_abbinati_ids(dipendente)
     miei_count = Cliente.objects.filter(pk__in=ricorrenti_ids).count()
     altri_count = Cliente.objects.exclude(pk__in=ricorrenti_ids).count()
 
@@ -1658,6 +1658,7 @@ def _inizia_inserimento_diretto(dipendente, telegram_chat_id, page=0):
         'action': 'inserimento_diretto',
         'step': 'cliente',
         'mode': 'scelta',
+        'flow_type': 'diretto',
         'page': 0,
     }
 
@@ -1671,7 +1672,7 @@ def _inizia_inserimento_diretto(dipendente, telegram_chat_id, page=0):
         'text': (
             "➕ *Inserimento Diretto Ore (1/3 — Scegli Elenco Clienti)*\n\n"
             f"Scegli quale lista vuoi aprire:\n"
-            f"• *I miei Clienti Abbinati ({miei_count})*: clienti che hanno in anagrafica la tua squadra o te come programmazione ricorrente.\n"
+            f"• *I miei Clienti Abbinati ({miei_count})*: clienti abbinati in programmazione ricorrente o turni flessibili.\n"
             f"• *Tutti gli Altri Clienti ({altri_count})*: tutti gli altri cantieri/clienti aziendali.\n\n"
             f"Puoi anche **scrivere direttamente il nome** del cliente qui in chat per cercarlo subito:"
         ),
@@ -1681,21 +1682,21 @@ def _inizia_inserimento_diretto(dipendente, telegram_chat_id, page=0):
 
 
 def _insdir_mostra_lista_clienti(dipendente, telegram_chat_id, mode='miei', page=0):
-    """Mostra l'elenco paginato dei clienti abbinati in programmazione ricorrente oppure di tutti gli altri clienti."""
+    """Mostra l'elenco paginato dei clienti abbinati in programmazione/flessibili oppure di tutti gli altri clienti."""
     if not dipendente or not (getattr(dipendente, 'is_jolly', False) or getattr(dipendente, 'is_sostituto', False)):
         return {
             'text': "⛔ La funzione Inserimento Diretto è riservata agli operatori Jolly e Sostituti.",
             'reply_markup': get_main_menu(dipendente)
         }
 
-    from .turni_service import get_clienti_programmazione_ricorrente_ids
-    ricorrenti_ids = get_clienti_programmazione_ricorrente_ids(dipendente)
+    from .turni_service import get_clienti_abbinati_ids
+    ricorrenti_ids = get_clienti_abbinati_ids(dipendente)
 
     mode = 'miei' if mode == 'miei' else 'altri'
     page = max(0, int(page or 0))
     if mode == 'miei':
         qs = Cliente.objects.filter(pk__in=ricorrenti_ids).order_by('ragione_sociale')
-        titolo_lista = "📋 I miei Clienti Abbinati (Programmazione Ricorrente)"
+        titolo_lista = "📋 I miei Clienti Abbinati"
         switch_btn = {'text': '🏢 Vedi Tutti gli Altri Clienti', 'callback_data': 'insdir_cat_altri'}
     else:
         qs = Cliente.objects.exclude(pk__in=ricorrenti_ids).order_by('ragione_sociale')
@@ -1712,6 +1713,7 @@ def _insdir_mostra_lista_clienti(dipendente, telegram_chat_id, mode='miei', page
         'action': 'inserimento_diretto',
         'step': 'cliente',
         'mode': mode,
+        'flow_type': 'diretto',
         'page': page,
     }
 
@@ -1772,12 +1774,67 @@ def _insdir_mostra_lista_clienti(dipendente, telegram_chat_id, mode='miei', page
     }
 
 
-def _insdir_mostra_selezione_data(dipendente, telegram_chat_id, cliente_obj):
-    """Step 2 dell'Inserimento Diretto: scelta del giorno (Oggi o Altra Data)."""
+def _insdir_mostra_lista_flessibili(dipendente, telegram_chat_id, page=0):
+    """Mostra l'elenco paginato dei clienti a Turni Flessibili su cui il dipendente è abilitato."""
+    from .turni_service import get_clienti_turni_flessibili_ids
+    flex_ids = get_clienti_turni_flessibili_ids(dipendente)
+    if not flex_ids:
+        return {
+            'text': "⚠️ Non sei abilitato su nessun cliente a turni flessibili.",
+            'reply_markup': get_main_menu(dipendente),
+        }
+
+    qs = Cliente.objects.filter(pk__in=flex_ids).order_by('ragione_sociale')
+    per_page = 8
+    totale = qs.count()
+    tot_pagine = max(1, (totale + per_page - 1) // per_page)
+    page = max(0, min(int(page or 0), tot_pagine - 1))
+
+    _TELEGRAM_STATE[telegram_chat_id] = {
+        'action': 'inserimento_diretto',
+        'step': 'cliente',
+        'mode': 'flessibili',
+        'flow_type': 'flessibile',
+        'page': page,
+    }
+
+    kb = []
+    offset = page * per_page
+    for c in qs[offset:offset + per_page]:
+        kb.append([{'text': f"🔄 {c.ragione_sociale[:30]}", 'callback_data': f"insdir_flex_cli_{c.id}"}])
+
+    if tot_pagine > 1:
+        nav_row = []
+        if page > 0:
+            nav_row.append({'text': '⬅ Prec', 'callback_data': f"insdir_flex_page_{page - 1}"})
+        nav_row.append({'text': f"📄 {page + 1}/{tot_pagine}", 'callback_data': 'insdir_flex_noop'})
+        if page < tot_pagine - 1:
+            nav_row.append({'text': 'Succ ➡', 'callback_data': f"insdir_flex_page_{page + 1}"})
+        kb.append(nav_row)
+
+    kb.append([
+        {'text': '⬅ Turni di Oggi', 'callback_data': 'menu_ore'},
+        {'text': '❌ Annulla', 'callback_data': 'menu_start'},
+    ])
+
+    return {
+        'text': (
+            f"🔄 *Turni Flessibili — I tuoi Clienti Abilitati ({totale})*\n\n"
+            f"Seleziona il cliente per registrare le ore lavorate (oppure scrivi parte del nome):"
+        ),
+        'reply_markup': {'inline_keyboard': kb},
+        'parse_mode': 'Markdown',
+    }
+
+
+def _insdir_mostra_selezione_data(dipendente, telegram_chat_id, cliente_obj, flow_type=None):
+    """Step 2 dell'Inserimento Diretto / Turni Flessibili: scelta del giorno (Oggi o Altra Data)."""
     st = _TELEGRAM_STATE.get(telegram_chat_id, {})
+    eff_flow = flow_type or st.get('flow_type') or 'diretto'
     st.update({
         'action': 'inserimento_diretto',
         'step': 'data',
+        'flow_type': eff_flow,
         'cliente_id': cliente_obj.id,
         'cliente_nome': cliente_obj.ragione_sociale,
     })
@@ -1795,6 +1852,12 @@ def _insdir_mostra_selezione_data(dipendente, telegram_chat_id, cliente_obj):
     d3 = today - timedelta(days=3)
     d4 = today - timedelta(days=4)
 
+    back_cb = 'menu_ore' if eff_flow == 'flessibile' else 'menu_inserimento_diretto'
+    if eff_flow == 'flessibile':
+        from .turni_service import get_clienti_turni_flessibili_ids
+        if len(get_clienti_turni_flessibili_ids(dipendente)) > 6:
+            back_cb = 'menu_turni_flessibili'
+
     kb = [
         [{'text': f"📅 Oggi ({d0.strftime('%d/%m/%Y')})", 'callback_data': f"insdir_data_{d0.isoformat()}"}],
         [
@@ -1807,14 +1870,15 @@ def _insdir_mostra_selezione_data(dipendente, telegram_chat_id, cliente_obj):
         ],
         [{'text': "🗓️ Inserisci un'altra data", 'callback_data': 'insdir_data_custom'}],
         [
-            {'text': '⬅ Cambia Cliente', 'callback_data': 'menu_inserimento_diretto'},
+            {'text': '⬅ Cambia Cliente', 'callback_data': back_cb},
             {'text': '❌ Annulla', 'callback_data': 'menu_start'},
         ],
     ]
 
+    titolo_step = "🔄 *Turno Flessibile (2/3 — Giorno)*" if eff_flow == 'flessibile' else "➕ *Inserimento Diretto Ore (2/3 — Giorno)*"
     return {
         'text': (
-            f"➕ *Inserimento Diretto Ore (2/3 — Giorno)*\n\n"
+            f"{titolo_step}\n\n"
             f"🏢 Cliente: *{cliente_obj.ragione_sociale}*\n\n"
             f"📅 Seleziona **Oggi** o uno dei giorni recenti, oppure **scrivi la data** qui in chat "
             f"(es. `01/12` o `01/12/2026`):"
@@ -1914,9 +1978,13 @@ def _insdir_salva_ore(dipendente, telegram_chat_id, st, ore_dec):
         }
 
     azione = "registrate" if res.get('created') else "aggiornate"
+    eff_flow = st.get('flow_type') or 'diretto'
+    is_jolly_sost = bool(dipendente and (getattr(dipendente, 'is_jolly', False) or getattr(dipendente, 'is_sostituto', False)))
+    altro_cb = 'menu_inserimento_diretto' if (is_jolly_sost and eff_flow != 'flessibile') else 'menu_ore'
+    titolo_ok = "✅ *Ore Turno Flessibile Salvate!*" if eff_flow == 'flessibile' else "✅ *Inserimento Diretto Salvato!*"
     return {
         'text': (
-            f"✅ *Inserimento Diretto Salvato!*\n\n"
+            f"{titolo_ok}\n\n"
             f"🏢 Cliente: *{res['cliente_nome']}*\n"
             f"📅 Giorno: *{res['data_str']}*\n"
             f"⏱ Ore {azione}: *{res['ore_hhmm']}* ({res['ore_estese']})\n\n"
@@ -1924,7 +1992,7 @@ def _insdir_salva_ore(dipendente, telegram_chat_id, st, ore_dec):
         ),
         'reply_markup': {
             'inline_keyboard': [
-                [{'text': '➕ Inserisci altre ore', 'callback_data': 'menu_inserimento_diretto'}],
+                [{'text': '➕ Inserisci altre ore', 'callback_data': altro_cb}],
                 [{'text': '↩ Menu Principale', 'callback_data': 'menu_start'}],
             ]
         },
@@ -1933,33 +2001,40 @@ def _insdir_salva_ore(dipendente, telegram_chat_id, st, ore_dec):
 
 
 def _gestisci_testo_inserimento_diretto(dipendente, telegram_chat_id, text, state):
-    """Gestisce l'input testuale (ricerca cliente, data manuale o ore:minuti) nell'Inserimento Diretto."""
+    """Gestisce l'input testuale (ricerca cliente, data manuale o ore:minuti) nell'Inserimento Diretto / Turni Flessibili."""
     clean_in = normalize_text(text)
     if clean_in in ('/annulla', 'annulla', 'esci', 'indietro', '/cancel', 'cancel'):
         _TELEGRAM_STATE.pop(telegram_chat_id, None)
         return {
-            'text': "❌ Inserimento diretto annullato.",
+            'text': "❌ Inserimento ore annullato.",
             'reply_markup': get_main_menu(dipendente),
         }
 
     step = state.get('step', 'cliente')
+    eff_flow = state.get('flow_type') or 'diretto'
+    is_jolly_sost = bool(dipendente and (getattr(dipendente, 'is_jolly', False) or getattr(dipendente, 'is_sostituto', False)))
 
     if step == 'cliente':
         query = (text or '').strip()
-        clienti = list(
-            Cliente.objects.filter(
-                Q(ragione_sociale__icontains=query) | Q(indirizzo_sede__icontains=query)
-            ).order_by('ragione_sociale')[:10]
+        qs = Cliente.objects.filter(
+            Q(ragione_sociale__icontains=query) | Q(indirizzo_sede__icontains=query)
         )
+        if not is_jolly_sost or eff_flow == 'flessibile':
+            from .turni_service import get_clienti_turni_flessibili_ids
+            flex_ids = get_clienti_turni_flessibili_ids(dipendente)
+            qs = qs.filter(pk__in=flex_ids)
+        clienti = list(qs.order_by('ragione_sociale')[:10])
+        back_cb = 'menu_turni_flessibili' if (not is_jolly_sost or eff_flow == 'flessibile') else 'menu_inserimento_diretto'
+        cli_cb_prefix = 'insdir_flex_cli_' if (not is_jolly_sost or eff_flow == 'flessibile') else 'insdir_cli_'
         if not clienti:
             return {
                 'text': (
                     f"⚠️ Nessun cliente trovato con *'{query}'*.\n\n"
-                    f"Riprova scrivendo un'altra parte del nome, oppure torna all'elenco completo:"
+                    f"Riprova scrivendo un'altra parte del nome, oppure torna all'elenco:"
                 ),
                 'reply_markup': {
                     'inline_keyboard': [
-                        [{'text': '📋 Torna alla lista clienti', 'callback_data': 'menu_inserimento_diretto'}],
+                        [{'text': '📋 Torna alla lista clienti', 'callback_data': back_cb}],
                         [{'text': '❌ Annulla', 'callback_data': 'menu_start'}],
                     ]
                 },
@@ -1967,11 +2042,11 @@ def _gestisci_testo_inserimento_diretto(dipendente, telegram_chat_id, text, stat
             }
 
         if len(clienti) == 1:
-            return _insdir_mostra_selezione_data(dipendente, telegram_chat_id, clienti[0])
+            return _insdir_mostra_selezione_data(dipendente, telegram_chat_id, clienti[0], flow_type=eff_flow)
 
-        kb = [[{'text': f"🏢 {c.ragione_sociale[:32]}", 'callback_data': f"insdir_cli_{c.id}"}] for c in clienti]
+        kb = [[{'text': f"🏢 {c.ragione_sociale[:32]}", 'callback_data': f"{cli_cb_prefix}{c.id}"}] for c in clienti]
         kb.append([
-            {'text': '📋 Lista completa', 'callback_data': 'menu_inserimento_diretto'},
+            {'text': '📋 Lista clienti', 'callback_data': back_cb},
             {'text': '❌ Annulla', 'callback_data': 'menu_start'},
         ])
         return {
@@ -2051,7 +2126,7 @@ def get_main_menu(dipendente=None):
     return {'inline_keyboard': keyboard}
 
 def get_turni_oggi_keyboard(dipendente):
-    """Ritorna tastiera inline con i turni di OGGI del dipendente."""
+    """Ritorna tastiera inline con i turni di OGGI del dipendente e gli eventuali clienti a Turni Flessibili."""
     try:
         today = timezone.now().date()
         assegnazioni = list(
@@ -2077,7 +2152,17 @@ def get_turni_oggi_keyboard(dipendente):
             if a.id in compilati_ids:
                 label = f"✅ {label}"
             keyboard.append([{'text': label, 'callback_data': f'ore_turno_{a.pk}'}])
-        
+
+        from .turni_service import get_clienti_turni_flessibili_ids
+        flex_ids = get_clienti_turni_flessibili_ids(dipendente)
+        if flex_ids:
+            flex_clienti = list(Cliente.objects.filter(pk__in=flex_ids).order_by('ragione_sociale'))
+            if len(flex_clienti) <= 6:
+                for fc in flex_clienti:
+                    keyboard.append([{'text': f"🔄 {fc.ragione_sociale[:24]} (Flessibile)", 'callback_data': f"insdir_flex_cli_{fc.id}"}])
+            else:
+                keyboard.append([{'text': f"🔄 Clienti Turni Flessibili ({len(flex_clienti)})", 'callback_data': 'menu_turni_flessibili'}])
+
         if not keyboard:
             keyboard.append([{'text': '— Nessun turno oggi —', 'callback_data': 'menu_start'}])
         if dipendente and (getattr(dipendente, 'is_jolly', False) or getattr(dipendente, 'is_sostituto', False)):
@@ -2448,11 +2533,14 @@ def handle_telegram_message(telegram_chat_id, text, sender_name="Utente"):
     
     # COMANDO /ore
     if clean_text == '/ore':
-        _msg_ore = (
-            "Seleziona il turno di oggi per cui registrare le ore, oppure tocca \"➕ Inserimento Diretto\" per inserire ore senza turno precompilato:"
-            if (dipendente and (getattr(dipendente, 'is_jolly', False) or getattr(dipendente, 'is_sostituto', False)))
-            else "Seleziona il turno di oggi per cui registrare le ore:"
-        )
+        from .turni_service import get_clienti_turni_flessibili_ids
+        has_flex = bool(get_clienti_turni_flessibili_ids(dipendente))
+        if dipendente and (getattr(dipendente, 'is_jolly', False) or getattr(dipendente, 'is_sostituto', False)):
+            _msg_ore = "Seleziona il turno di oggi per cui registrare le ore, oppure tocca \"➕ Inserimento Diretto\" per inserire ore senza turno precompilato:"
+        elif has_flex:
+            _msg_ore = "Seleziona il turno di oggi oppure uno dei tuoi clienti a Turni Flessibili (🔄) per registrare le ore:"
+        else:
+            _msg_ore = "Seleziona il turno di oggi per cui registrare le ore:"
         return {
             'text': _msg_ore,
             'reply_markup': get_turni_oggi_keyboard(dipendente)
@@ -3462,17 +3550,52 @@ def handle_telegram_callback(telegram_chat_id, callback_data, sender_name="Utent
             'reply_markup': get_main_menu(dipendente)
         }
     
-    # Registra Ore -> mostra lista clienti
+    # Registra Ore -> mostra lista turni e clienti flessibili
     if callback_data == 'menu_ore':
-        _msg_ore = (
-            "Seleziona il turno di oggi per cui registrare le ore, oppure tocca \"➕ Inserimento Diretto\" per inserire ore senza turno precompilato:"
-            if (dipendente and (getattr(dipendente, 'is_jolly', False) or getattr(dipendente, 'is_sostituto', False)))
-            else "Seleziona il turno di oggi per cui registrare le ore:"
-        )
+        from .turni_service import get_clienti_turni_flessibili_ids
+        has_flex = bool(get_clienti_turni_flessibili_ids(dipendente))
+        if dipendente and (getattr(dipendente, 'is_jolly', False) or getattr(dipendente, 'is_sostituto', False)):
+            _msg_ore = "Seleziona il turno di oggi per cui registrare le ore, oppure tocca \"➕ Inserimento Diretto\" per inserire ore senza turno precompilato:"
+        elif has_flex:
+            _msg_ore = "Seleziona il turno di oggi oppure uno dei tuoi clienti a Turni Flessibili (🔄) per registrare le ore:"
+        else:
+            _msg_ore = "Seleziona il turno di oggi per cui registrare le ore:"
         return {
             'text': _msg_ore,
             'reply_markup': get_turni_oggi_keyboard(dipendente)
         }
+
+    # Turni Flessibili (clienti abilitati per singoli operatori o squadre)
+    if callback_data == 'menu_turni_flessibili':
+        return _insdir_mostra_lista_flessibili(dipendente, telegram_chat_id, page=0)
+
+    if callback_data == 'insdir_flex_noop':
+        st = _TELEGRAM_STATE.get(telegram_chat_id, {})
+        return _insdir_mostra_lista_flessibili(dipendente, telegram_chat_id, page=st.get('page', 0))
+
+    if callback_data.startswith('insdir_flex_page_'):
+        try:
+            pg = int(callback_data.replace('insdir_flex_page_', '').strip())
+        except ValueError:
+            pg = 0
+        return _insdir_mostra_lista_flessibili(dipendente, telegram_chat_id, page=pg)
+
+    if callback_data.startswith('insdir_flex_cli_'):
+        try:
+            cid = int(callback_data.replace('insdir_flex_cli_', '').strip())
+            cli = Cliente.objects.filter(pk=cid).first()
+        except ValueError:
+            cli = None
+        if not cli:
+            return {'text': "Cliente non trovato.", 'reply_markup': get_main_menu(dipendente)}
+        from .turni_service import is_dipendente_abilitato_cliente_flessibile
+        is_jolly_sost = bool(dipendente and (getattr(dipendente, 'is_jolly', False) or getattr(dipendente, 'is_sostituto', False)))
+        if not is_jolly_sost and not is_dipendente_abilitato_cliente_flessibile(dipendente, cli):
+            return {
+                'text': "⛔ Non sei abilitato a registrare ore in modalità turno flessibile per questo cliente.",
+                'reply_markup': get_main_menu(dipendente),
+            }
+        return _insdir_mostra_selezione_data(dipendente, telegram_chat_id, cli, flow_type='flessibile')
 
     # Inserimento Diretto Ore (Jolly e Sostituti) — 100% nativo in chat Telegram
     if callback_data == 'menu_inserimento_diretto':
@@ -3525,7 +3648,14 @@ def handle_telegram_callback(telegram_chat_id, callback_data, sender_name="Utent
             cli = None
         if not cli:
             return {'text': "Cliente non trovato.", 'reply_markup': get_main_menu(dipendente)}
-        return _insdir_mostra_selezione_data(dipendente, telegram_chat_id, cli)
+        from .turni_service import is_dipendente_abilitato_cliente_flessibile
+        is_jolly_sost = bool(dipendente and (getattr(dipendente, 'is_jolly', False) or getattr(dipendente, 'is_sostituto', False)))
+        if not is_jolly_sost and not is_dipendente_abilitato_cliente_flessibile(dipendente, cli):
+            return {
+                'text': "⛔ Non sei abilitato a inserire ore senza turno precompilato su questo cliente.",
+                'reply_markup': get_main_menu(dipendente),
+            }
+        return _insdir_mostra_selezione_data(dipendente, telegram_chat_id, cli, flow_type='diretto' if is_jolly_sost else 'flessibile')
 
     if callback_data == 'insdir_back_data':
         st = _TELEGRAM_STATE.get(telegram_chat_id, {})

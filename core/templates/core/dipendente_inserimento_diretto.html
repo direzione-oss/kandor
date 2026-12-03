@@ -437,7 +437,7 @@
     <header class="header">
         <div class="header-row">
             <div>
-                <h1 class="header-title">➕ Inserimento Diretto Ore</h1>
+                <h1 class="header-title">{% if solo_flessibili %}🔄 Registra Ore — Turni Flessibili{% else %}➕ Inserimento Diretto Ore{% endif %}</h1>
                 <div class="header-sub">
                     <span>👤 {{ dipendente.nome }} {{ dipendente.cognome }}</span>
                     {% for r in ruoli_badges %}
@@ -476,16 +476,18 @@
                         <span>🏢 1. Seleziona il Cliente</span>
                         <span class="field-hint" id="clientCountHint">{% if clienti_ricorrenti %}{{ clienti_ricorrenti|length }}{% else %}{{ altri_clienti|length }}{% endif %} clienti</span>
                     </div>
+                    {% if not solo_flessibili %}
                     <div class="day-toggle" style="margin-bottom: 10px;">
                         <button type="button" id="btnCatMiei" class="day-btn {% if clienti_ricorrenti %}active{% endif %}" onclick="setCategoriaClienti('miei')">
                             📋 Clienti Abbinati
-                            <small>{{ clienti_ricorrenti|length }} in programmazione</small>
+                            <small>{{ clienti_ricorrenti|length }} abbinati</small>
                         </button>
                         <button type="button" id="btnCatAltri" class="day-btn {% if not clienti_ricorrenti %}active{% endif %}" onclick="setCategoriaClienti('altri')">
                             🏢 Tutti gli Altri Clienti
                             <small>{{ altri_clienti|length }} clienti</small>
                         </button>
                     </div>
+                    {% endif %}
                     <input
                         type="text"
                         id="clienteSearch"
@@ -496,16 +498,18 @@
                     >
                     <select id="clienteSelect" name="cliente_id" class="select-input" required>
                         <option value="">-- Seleziona un cliente dalla tendina --</option>
-                        <optgroup label="📋 I miei Clienti Abbinati (Programmazione)" data-cat="miei">
+                        <optgroup label="{% if solo_flessibili %}🔄 I tuoi Clienti a Turni Flessibili{% else %}📋 I miei Clienti Abbinati{% endif %}" data-cat="miei">
                             {% for c in clienti_ricorrenti %}
                             <option value="{{ c.id }}" data-name="{{ c.ragione_sociale|lower }}">{{ c.ragione_sociale }}</option>
                             {% endfor %}
                         </optgroup>
+                        {% if not solo_flessibili %}
                         <optgroup label="🏢 Tutti gli Altri Clienti (A-Z)" data-cat="altri">
                             {% for c in altri_clienti %}
                             <option value="{{ c.id }}" data-name="{{ c.ragione_sociale|lower }}">{{ c.ragione_sociale }}</option>
                             {% endfor %}
                         </optgroup>
+                        {% endif %}
                     </select>
                 </div>
 

@@ -4053,6 +4053,180 @@ class TestAvvalloOreExtra(TestCase):
         self.assertEqual(req_ann.stato, 'ANNULLATA')
 
 
+class TestTurniFlessibiliCliente(TestCase):
+    """Test completi per Clienti a Turni Flessibili abilitati per singoli operatori e squadre."""
+
+    def setUp(self):
+        from core.models import Dipendente, Cliente, Squadra
+
+        self.op_singolo = Dipendente.objects.create(
+            nome="Giulia",
+            cognome="Flessibile",
+            codice_fiscale="FLSGLI90A41A794A",
+            telegram_chat_id="777111001",
+            stato="ATTIVO",
+            is_jolly=False,
+            is_sostituto=False,
+            privacy_accettata=True,
+            privacy_versione="1.0",
+        )
+        self.capo_sq = Dipendente.objects.create(
+            nome="Paolo",
+            cognome="CapoFlex",
+            codice_fiscale="CPFPLA85A01A794B",
+            telegram_chat_id="777111002",
+            stato="ATTIVO",
+            is_jolly=False,
+            is_sostituto=False,
+        )
+        self.comp_sq = Dipendente.objects.create(
+            nome="Elena",
+            cognome="CompFlex",
+            codice_fiscale="CMPELN92A41A794C",
+            telegram_chat_id="777111003",
+            stato="ATTIVO",
+            is_jolly=False,
+            is_sostituto=False,
+        )
+        self.estraneo = Dipendente.objects.create(
+            nome="Marco",
+            cognome="Estraneo",
+            codice_fiscale="STRMRC88A01A794D",
+            telegram_chat_id="777111004",
+            stato="ATTIVO",
+            is_jolly=False,
+            is_sostituto=False,
+        )
+        self.jolly = Dipendente.objects.create(
+            nome="Luca",
+            cognome="JollyFlex",
+            codice_fiscale="JLLLCU89A01A794E",
+            telegram_chat_id="777111005",
+            stato="ATTIVO",
+            is_jolly=True,
+        )
+
+        self.squadra_flex = Squadra.objects.create(nome="Squadra Flessibile", caposquadra=self.capo_sq)
+        self.squadra_flex.componenti.add(self.comp_sq)
+
+        self.cli_singolo = Cliente.objects.create(ragione_sociale="Ufficio Flessibile Singolo Srl")
+        self.cli_singolo.operatori_turni_flessibili.add(self.op_singolo, self.jolly)
+
+        self.cli_squadra = Cliente.objects.create(ragione_sociale="Condominio Squadra Flex")
+        self.cli_squadra.squadre_turni_flessibili.add(self.squadra_flex)
+
+        self.cli_chiuso = Cliente.objects.create(ragione_sociale="Cliente Non Abilitato Spa")
+
+    def test_abilitazioni_singoli_e_squadre(self):
+        from core.turni_service import get_clienti_turni_flessibili_ids, is_dipendente_abilitato_cliente_flessibile
+
+        self.assertEqual(get_clienti_turni_flessibili_ids(self.op_singolo), {self.cli_singolo.id})
+        self.assertEqual(get_clienti_turni_flessibili_ids(self.capo_sq), {self.cli_squadra.id})
+        self.assertEqual(get_clienti_turni_flessibili_ids(self.comp_sq), {self.cli_squadra.id})
+        self.assertEqual(get_clienti_turni_flessibili_ids(self.estraneo), set())
+
+        self.assertTrue(is_dipendente_abilitato_cliente_flessibile(self.op_singolo, self.cli_singolo))
+        self.assertTrue(is_dipendente_abilitato_cliente_flessibile(self.capo_sq, self.cli_squadra))
+        self.assertTrue(is_dipendente_abilitato_cliente_flessibile(self.comp_sq, self.cli_squadra))
+        self.assertFalse(is_dipendente_abilitato_cliente_flessibile(self.op_singolo, self.cli_chiuso))
+        self.assertFalse(is_dipendente_abilitato_cliente_flessibile(self.estraneo, self.cli_singolo))
+
+    def test_flusso_telegram_turno_flessibile_e_blocco_non_abilitati(self):
+        from decimal import Decimal
+        from core.utils_kandor_chat import (
+            get_turni_oggi_keyboard,
+            handle_telegram_callback,
+            handle_telegram_message,
+            _TELEGRAM_STATE,
+        )
+        from core.models import TimeTracking
+
+        _TELEGRAM_STATE.clear()
+
+        # 1. Operatore singolo vede il suo cliente flessibile su Registra Ore (ma NON Inserimento Diretto)
+        kb_op = get_turni_oggi_keyboard(self.op_singolo)['inline_keyboard']
+        flat_op = [b for row in kb_op for b in row]
+        self.assertTrue(any(b.get('callback_data') == f"insdir_flex_cli_{self.cli_singolo.id}" for b in flat_op))
+        self.assertFalse(any(b.get('callback_data') == 'menu_inserimento_diretto' for b in flat_op))
+
+        # 2. Componente squadra vede il cliente della squadra
+        kb_comp = get_turni_oggi_keyboard(self.comp_sq)['inline_keyboard']
+        flat_comp = [b for row in kb_comp for b in row]
+        self.assertTrue(any(b.get('callback_data') == f"insdir_flex_cli_{self.cli_squadra.id}" for b in flat_comp))
+
+        # 3. Seleziona cliente flessibile -> giorno -> 2:15 -> crea TimeTracking
+        r_sel = handle_telegram_callback(self.comp_sq.telegram_chat_id, f"insdir_flex_cli_{self.cli_squadra.id}")
+        self.assertIn('Turno Flessibile', r_sel['text'])
+        self.assertIn(self.cli_squadra.ragione_sociale, r_sel['text'])
+
+        r_dt = handle_telegram_message(self.comp_sq.telegram_chat_id, '02/12/2026')
+        self.assertIn('Ore:Minuti', r_dt['text'])
+
+        r_ore = handle_telegram_message(self.comp_sq.telegram_chat_id, '2:15')
+        self.assertIn('Ore Turno Flessibile Salvate', r_ore['text'])
+
+        tt = TimeTracking.objects.get(dipendente=self.comp_sq, assegnazione__cliente=self.cli_squadra)
+        self.assertEqual(tt.ore_dichiarate, Decimal('2.25'))
+        self.assertFalse(tt.is_validated)
+        self.assertEqual(tt.assegnazione.turno.data.isoformat(), '2026-12-02')
+        # Non deve aver creato timbrature per il caposquadra
+        self.assertEqual(TimeTracking.objects.filter(dipendente=self.capo_sq).count(), 0)
+
+        # 4. Operatore NON abilitato che prova il callback viene bloccato
+        r_deny = handle_telegram_callback(self.estraneo.telegram_chat_id, f"insdir_flex_cli_{self.cli_singolo.id}")
+        self.assertIn('Non sei abilitato', r_deny['text'])
+
+        # 5. Per il Jolly, il cliente flessibile compare anche dentro "I miei Clienti Abbinati"
+        r_jolly = handle_telegram_callback(self.jolly.telegram_chat_id, 'insdir_cat_miei')
+        btns_j = [b.get('callback_data') for row in r_jolly['reply_markup']['inline_keyboard'] for b in row]
+        self.assertIn(f"insdir_cli_{self.cli_singolo.id}", btns_j)
+
+    def test_webapp_turni_flessibili_solo_clienti_abilitati_e_blocco_403(self):
+        from decimal import Decimal
+        from unittest.mock import patch
+        from core.security_service import generate_magic_token
+        from core.models import TimeTracking
+
+        tok_op = generate_magic_token(self.op_singolo.pk, self.op_singolo.codice_fiscale)
+
+        # 1. Nella home WebApp /app/ vede il pulsante Turni Flessibili
+        resp_app = self.client.get(f'/app/?token={tok_op}')
+        self.assertEqual(resp_app.status_code, 200)
+        self.assertContains(resp_app, 'Turni Flessibili')
+
+        # 2. Nella pagina dedicata vede SOLO il cliente su cui è abilitato e NON gli altri
+        resp_page = self.client.get(f'/app/inserimento-diretto/?token={tok_op}')
+        self.assertEqual(resp_page.status_code, 200)
+        self.assertContains(resp_page, self.cli_singolo.ragione_sociale)
+        self.assertNotContains(resp_page, self.cli_chiuso.ragione_sociale)
+        self.assertNotContains(resp_page, 'id="btnCatAltri"')
+
+        # 3. Salvataggio su cliente abilitato -> 200 OK
+        with patch('core.utils_kandor_chat.send_telegram_message'):
+            resp_ok = self.client.post('/app/inserimento-diretto/salva/', {
+                'token': tok_op,
+                'cliente_id': str(self.cli_singolo.pk),
+                'modalita_giorno': 'data',
+                'data_giorno': '2026-12-03',
+                'ore_minuti': '1:30',
+                'note': 'Lavoro flessibile',
+            })
+        self.assertEqual(resp_ok.status_code, 200)
+        self.assertTrue(resp_ok.json()['ok'])
+        tt = TimeTracking.objects.get(dipendente=self.op_singolo, assegnazione__cliente=self.cli_singolo)
+        self.assertEqual(tt.ore_dichiarate, Decimal('1.50'))
+
+        # 4. Tentativo su cliente NON abilitato -> 403
+        resp_403 = self.client.post('/app/inserimento-diretto/salva/', {
+            'token': tok_op,
+            'cliente_id': str(self.cli_chiuso.pk),
+            'modalita_giorno': 'oggi',
+            'ore_minuti': '1:00',
+        })
+        self.assertEqual(resp_403.status_code, 403)
+
+
+
 
 
 

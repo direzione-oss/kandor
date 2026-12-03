@@ -253,6 +253,20 @@ class Cliente(models.Model):
     ore_mensili_contratto = models.DecimalField(max_digits=6, decimal_places=2, default=0.00, help_text="Ore mensili previste da contratto", verbose_name="Ore Mensili Contratto")
     importo_mensile_contratto = models.DecimalField(max_digits=10, decimal_places=2, default=0.00, help_text="Importo mensile concordato (EUR)", verbose_name="Importo Mensile Contratto (€)")
     note_mansioni = models.TextField(blank=True, help_text="Mansioni richieste specifiche", verbose_name="Note Mansioni")
+    operatori_turni_flessibili = models.ManyToManyField(
+        'Dipendente',
+        blank=True,
+        related_name='clienti_turni_flessibili',
+        verbose_name="Operatori Abilitati (Turni Flessibili)",
+        help_text="Singoli dipendenti abilitati a registrare ore su questo cliente senza turni o orari prestabiliti.",
+    )
+    squadre_turni_flessibili = models.ManyToManyField(
+        'Squadra',
+        blank=True,
+        related_name='clienti_turni_flessibili',
+        verbose_name="Squadre Abilitate (Turni Flessibili)",
+        help_text="Squadre abilitate a registrare ore su questo cliente senza turni o orari prestabiliti (caposquadra e componenti).",
+    )
 
     @property
     def importo_orario_decimal(self):

@@ -535,6 +535,9 @@ def dipendente_app_view(request):
     if qr_cliente_id and str(qr_cliente_id).isdigit():
         qr_cliente = Cliente.objects.filter(pk=int(qr_cliente_id)).first()
 
+    from .turni_service import get_clienti_turni_flessibili_ids
+    flessibili_ids = get_clienti_turni_flessibili_ids(dip)
+
     GIORNI_SETT_FULL = ['Lunedì', 'Martedì', 'Mercoledì', 'Giovedì', 'Venerdì', 'Sabato', 'Domenica']
 
     context = {
@@ -573,6 +576,8 @@ def dipendente_app_view(request):
         'is_ispettore': is_ispettore,
         'ispezioni_recenti': ispezioni_recenti,
         'qr_cliente': qr_cliente,
+        'has_clienti_flessibili': bool(flessibili_ids),
+        'clienti_flessibili_count': len(flessibili_ids),
     }
     response = render(request, 'core/dipendente_app.html', context)
     response['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0'
@@ -1261,19 +1266,28 @@ def dipendente_inserimento_diretto_view(request):
     GIORNI_SETT = ['Lunedì', 'Martedì', 'Mercoledì', 'Giovedì', 'Venerdì', 'Sabato', 'Domenica']
     today_str = f"{GIORNI_SETT[today.weekday()]} {today.strftime('%d/%m/%Y')}"
 
-    is_autorizzato = bool(getattr(dip, 'is_jolly', False) or getattr(dip, 'is_sostituto', False))
+    from .turni_service import get_clienti_abbinati_ids, get_clienti_turni_flessibili_ids
+
+    is_jolly_sost = bool(getattr(dip, 'is_jolly', False) or getattr(dip, 'is_sostituto', False))
+    flessibili_ids = get_clienti_turni_flessibili_ids(dip)
+    is_autorizzato = is_jolly_sost or bool(flessibili_ids)
+    solo_flessibili = (not is_jolly_sost) and bool(flessibili_ids)
     ruoli_badges = []
     if getattr(dip, 'is_jolly', False):
         ruoli_badges.append('Jolly')
     if getattr(dip, 'is_sostituto', False):
         ruoli_badges.append('Sostituto')
-
-    from .turni_service import get_clienti_programmazione_ricorrente_ids
-    ricorrenti_ids = get_clienti_programmazione_ricorrente_ids(dip)
+    if flessibili_ids:
+        ruoli_badges.append('Turni Flessibili')
 
     tutti_clienti = list(Cliente.objects.all().order_by('ragione_sociale'))
-    clienti_ricorrenti = [c for c in tutti_clienti if c.id in ricorrenti_ids]
-    altri_clienti = [c for c in tutti_clienti if c.id not in ricorrenti_ids]
+    if is_jolly_sost:
+        abbinati_ids = get_clienti_abbinati_ids(dip)
+        clienti_ricorrenti = [c for c in tutti_clienti if c.id in abbinati_ids]
+        altri_clienti = [c for c in tutti_clienti if c.id not in abbinati_ids]
+    else:
+        clienti_ricorrenti = [c for c in tutti_clienti if c.id in flessibili_ids]
+        altri_clienti = []
 
     # Clienti recenti su cui questo operatore ha lavorato negli ultimi 60 giorni
     clienti_recenti_ids = []
@@ -1325,6 +1339,8 @@ def dipendente_inserimento_diretto_view(request):
     context = {
         'dipendente': dip,
         'is_autorizzato': is_autorizzato,
+        'is_jolly_sost': is_jolly_sost,
+        'solo_flessibili': solo_flessibili,
         'ruoli_badges': ruoli_badges,
         'today_iso': today.isoformat(),
         'yesterday_iso': yesterday.isoformat(),
@@ -1357,11 +1373,7 @@ def dipendente_inserimento_diretto_salva_view(request):
             'error': 'Sessione scaduta. Riapri "Inserimento Diretto" dal Bot Telegram.',
         }, status=401)
 
-    if not (getattr(dip, 'is_jolly', False) or getattr(dip, 'is_sostituto', False)):
-        return JsonResponse({
-            'ok': False,
-            'error': 'Funzione riservata esclusivamente agli operatori Jolly e Sostituti.',
-        }, status=403)
+    is_jolly_sost = bool(getattr(dip, 'is_jolly', False) or getattr(dip, 'is_sostituto', False))
 
     cliente_id_raw = (request.POST.get('cliente_id') or '').strip()
     modalita_giorno = (request.POST.get('modalita_giorno') or 'oggi').strip().lower()
@@ -1375,6 +1387,13 @@ def dipendente_inserimento_diretto_salva_view(request):
     cliente = Cliente.objects.filter(pk=int(cliente_id_raw)).first()
     if not cliente:
         return JsonResponse({'ok': False, 'error': 'Cliente selezionato non trovato.'}, status=404)
+
+    from .turni_service import is_dipendente_abilitato_cliente_flessibile
+    if not is_jolly_sost and not is_dipendente_abilitato_cliente_flessibile(dip, cliente):
+        return JsonResponse({
+            'ok': False,
+            'error': 'Non sei abilitato all\'inserimento ore senza turno precompilato su questo cliente.',
+        }, status=403)
 
     today = timezone.localdate()
     if modalita_giorno == 'data':

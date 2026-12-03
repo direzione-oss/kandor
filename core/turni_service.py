@@ -279,6 +279,43 @@ def get_clienti_programmazione_ricorrente_ids(dipendente) -> set:
     return {cid for cid in ids if cid}
 
 
+def get_clienti_turni_flessibili_ids(dipendente) -> set:
+    """
+    Restituisce gli ID dei Clienti sui quali il dipendente è abilitato a registrare
+    ore in modalità Turno Flessibile (singolo operatore oppure tramite squadra).
+    """
+    if not dipendente or not getattr(dipendente, 'pk', None):
+        return set()
+
+    from .models import Cliente
+
+    ids = (
+        Cliente.objects.filter(
+            Q(operatori_turni_flessibili=dipendente)
+            | Q(squadre_turni_flessibili__caposquadra=dipendente)
+            | Q(squadre_turni_flessibili__componenti=dipendente)
+        )
+        .values_list('id', flat=True)
+        .distinct()
+    )
+    return {cid for cid in ids if cid}
+
+
+def is_dipendente_abilitato_cliente_flessibile(dipendente, cliente) -> bool:
+    """Verifica se un dipendente è abilitato sui turni flessibili di uno specifico cliente."""
+    if not dipendente or not getattr(dipendente, 'pk', None) or not cliente or not getattr(cliente, 'pk', None):
+        return False
+    return cliente.pk in get_clienti_turni_flessibili_ids(dipendente)
+
+
+def get_clienti_abbinati_ids(dipendente) -> set:
+    """
+    Unione degli ID dei clienti abbinati al dipendente tramite programmazione ricorrente
+    o tramite abilitazione ai turni flessibili (singoli/squadre).
+    """
+    return get_clienti_programmazione_ricorrente_ids(dipendente) | get_clienti_turni_flessibili_ids(dipendente)
+
+
 def registra_ore_inserimento_diretto(
     dipendente,
     cliente,
@@ -289,7 +326,8 @@ def registra_ore_inserimento_diretto(
     notifica_telegram: bool = True,
 ) -> Dict[str, Any]:
     """
-    Registra ore con inserimento diretto (senza turno precompilato) per operatori Jolly e Sostituti.
+    Registra ore senza turno precompilato per operatori Jolly/Sostituti oppure per
+    operatori abilitati ai Turni Flessibili sullo specifico cliente (singoli o via squadra).
     Crea o riutilizza la squadra individuale, il Turno della data scelta, l'AssegnazioneTurno
     per il cliente selezionato e salva il TimeTracking con precisione ore:minuti.
     """
@@ -297,14 +335,19 @@ def registra_ore_inserimento_diretto(
     from .models import Turno, AssegnazioneTurno, TimeTracking
     from .utils_ore import format_ore_hhmm, format_ore_estese
 
-    if not dipendente or not (getattr(dipendente, 'is_jolly', False) or getattr(dipendente, 'is_sostituto', False)):
-        return {
-            'ok': False,
-            'error': 'Funzione riservata esclusivamente agli operatori Jolly e Sostituti.',
-        }
+    if not dipendente:
+        return {'ok': False, 'error': 'Dipendente non valido.'}
 
     if not cliente:
         return {'ok': False, 'error': 'Seleziona un cliente valido.'}
+
+    is_jolly_sost = bool(getattr(dipendente, 'is_jolly', False) or getattr(dipendente, 'is_sostituto', False))
+    is_flex = is_dipendente_abilitato_cliente_flessibile(dipendente, cliente)
+    if not is_jolly_sost and not is_flex:
+        return {
+            'ok': False,
+            'error': 'Non sei abilitato a inserire ore senza turno precompilato su questo cliente.',
+        }
 
     if not data_turno:
         return {'ok': False, 'error': 'Seleziona una data valida.'}
@@ -317,7 +360,7 @@ def registra_ore_inserimento_diretto(
         ruoli.append('Jolly')
     if getattr(dipendente, 'is_sostituto', False):
         ruoli.append('Sostituto')
-    ruolo_lbl = '/'.join(ruoli) or 'Operatore'
+    ruolo_lbl = '/'.join(ruoli) if ruoli else 'Turno Flessibile'
 
     minuti_tot = max(1, int(round(float(ore_dec) * 60)))
     if minuti_tot >= 24 * 60:
@@ -335,10 +378,9 @@ def registra_ore_inserimento_diretto(
 
     with transaction.atomic():
         squadra = get_or_create_squadra_individuale(dipendente)
-        turno, _ = Turno.objects.get_or_create(
-            data=data_turno,
-            squadra=squadra,
-        )
+        turno = Turno.objects.filter(data=data_turno, squadra=squadra).order_by('id').first()
+        if not turno:
+            turno = Turno.objects.create(data=data_turno, squadra=squadra)
 
         assign = AssegnazioneTurno.objects.filter(turno=turno, cliente=cliente).first()
         if not assign:

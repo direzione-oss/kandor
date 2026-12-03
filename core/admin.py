@@ -1423,11 +1423,38 @@ class SospensioneFestivitaClienteInline(admin.TabularInline):
 
 @admin.register(Cliente)
 class ClienteAdmin(KandorBaseAdmin):
-    list_display = ('ragione_sociale', 'fatturazione_badge', 'indirizzo_sede', 'ore_mensili_contratto', 'importo_mensile_contratto', 'dotazioni_badge', 'procedure_cliente_badge', 'pdf_turni_badge')
+    list_display = ('ragione_sociale', 'fatturazione_badge', 'turni_flessibili_badge', 'indirizzo_sede', 'ore_mensili_contratto', 'importo_mensile_contratto', 'dotazioni_badge', 'procedure_cliente_badge', 'pdf_turni_badge')
     list_filter = (DatiFatturazioneFilter,)
     search_fields = ('ragione_sociale', 'partita_iva', 'codice_fiscale')
+    filter_horizontal = ('operatori_turni_flessibili', 'squadre_turni_flessibili')
     inlines = [ProgrammazioneInline, StraordinarioInline, SospensioneFestivitaClienteInline, DotazioneCantiereInline, StoricoContrattoClienteInline]
     actions = ['duplica_per_nuova_sede', 'avvia_disdetta_action', 'scarica_pdf_turni_settimana_action', 'scarica_pdf_turni_mese_action']
+
+    def formfield_for_manytomany(self, db_field, request, **kwargs):
+        if db_field.name == 'operatori_turni_flessibili':
+            kwargs['queryset'] = Dipendente.objects.exclude(stato='INATTIVO').order_by('cognome', 'nome')
+        elif db_field.name == 'squadre_turni_flessibili':
+            kwargs['queryset'] = Squadra.objects.all().order_by('nome')
+        return super().formfield_for_manytomany(db_field, request, **kwargs)
+
+    @admin.display(description="🔄 Turni Flessibili")
+    def turni_flessibili_badge(self, obj):
+        if not obj or not obj.pk:
+            return "—"
+        n_op = obj.operatori_turni_flessibili.count()
+        n_sq = obj.squadre_turni_flessibili.count()
+        if not n_op and not n_sq:
+            return "—"
+        parts = []
+        if n_op:
+            parts.append(f"{n_op} op.")
+        if n_sq:
+            parts.append(f"{n_sq} sq.")
+        lbl = " · ".join(parts)
+        return format_html(
+            '<span style="background:#EFF6FF; color:#1D4ED8; border:1px solid #BFDBFE; padding:2px 7px; border-radius:6px; font-size:11px; font-weight:700; white-space:nowrap;">🔄 {}</span>',
+            lbl,
+        )
 
     @admin.display(description="🧾 Fatturazione")
     def fatturazione_badge(self, obj):

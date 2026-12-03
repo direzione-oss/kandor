@@ -794,6 +794,12 @@
                     ➕ Inserimento Diretto Ore (Jolly / Sostituti)
                 </a>
             </div>
+            {% elif has_clienti_flessibili %}
+            <div style="margin: 12px 0 18px 0;">
+                <a href="{% url 'dipendente_inserimento_diretto' %}" class="btn btn-primary" style="display:block; width:100%; text-align:center; text-decoration:none; background:linear-gradient(135deg, #0284C7, #0369A1); padding:13px 16px; border-radius:12px; font-weight:800; font-size:15px;">
+                    🔄 Registra Ore — Turni Flessibili ({{ clienti_flessibili_count }} cantieri)
+                </a>
+            </div>
             {% endif %}
 
             <!-- Turni da Compilare (ultimi 31 giorni) -->
