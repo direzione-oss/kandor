@@ -58,11 +58,73 @@
     }
 
     /* Cards Grid per Operazioni Veloci */
+    .section-title-toggle {
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+        background: transparent;
+        border: 1px solid transparent;
+        border-radius: 10px;
+        padding: 6px 12px 6px 8px;
+        margin: 0 0 14px -8px;
+        cursor: pointer;
+        user-select: none;
+        transition: var(--transition);
+        color: inherit;
+        font-family: inherit;
+    }
+
+    .section-title-toggle:hover {
+        background: #F1F5F9;
+        border-color: var(--border-color);
+    }
+
+    .section-title-toggle .section-title {
+        margin: 0;
+        padding: 0;
+    }
+
+    .section-toggle-arrow {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 22px;
+        height: 22px;
+        border-radius: 6px;
+        background: #E2E8F0;
+        color: #334155;
+        font-size: 0.75rem;
+        font-weight: 800;
+        transition: transform 0.2s ease, background 0.2s ease, color 0.2s ease;
+    }
+
+    .section-title-toggle[aria-expanded="true"] .section-toggle-arrow {
+        transform: rotate(90deg);
+        background: #0F172A;
+        color: #FFFFFF;
+    }
+
+    .section-toggle-hint {
+        font-size: 0.72rem;
+        font-weight: 600;
+        color: #64748B;
+        background: #F1F5F9;
+        border: 1px solid #E2E8F0;
+        border-radius: 999px;
+        padding: 2px 9px;
+        text-transform: none;
+        letter-spacing: 0;
+    }
+
     .quick-ops-grid {
         display: grid;
         grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
         gap: 16px;
         margin-bottom: 32px;
+    }
+
+    .quick-ops-grid.is-collapsed {
+        display: none;
     }
 
     .quick-card {
@@ -259,9 +321,18 @@
     {% procedure_dashboard_alerts_widget %}
     {% endif %}
 
-    <!-- Sezione Operazioni Veloci -->
-    <div class="section-title">Operazioni Frequenti</div>
-    <div class="quick-ops-grid">
+    <!-- Sezione Operazioni Veloci (chiusa come standard per una pagina più pulita) -->
+    <button type="button"
+            id="toggleQuickOpsBtn"
+            class="section-title-toggle"
+            aria-expanded="false"
+            aria-controls="quickOpsGrid"
+            onclick="toggleOperazioniFrequenti()">
+        <span class="section-toggle-arrow" aria-hidden="true">▸</span>
+        <span class="section-title">Operazioni Frequenti</span>
+        <span class="section-toggle-hint" id="quickOpsHint">Apri</span>
+    </button>
+    <div id="quickOpsGrid" class="quick-ops-grid is-collapsed">
         {% if 'credito_ia' in sezioni_abilitate_portale %}
         <!-- Card Monitoraggio Crediti IA Kandor & Fatturazione Cliente -->
         <div class="quick-card" style="border: 2px solid #3B82F6; background: linear-gradient(135deg, #EFF6FF 0%, #FFFFFF 100%);">
@@ -689,4 +760,17 @@
     <p>{% translate "You don't have permission to view or edit anything." %}</p>
     {% endif %}
 </div>
+<script>
+function toggleOperazioniFrequenti() {
+    var grid = document.getElementById('quickOpsGrid');
+    var btn = document.getElementById('toggleQuickOpsBtn');
+    var hint = document.getElementById('quickOpsHint');
+    if (!grid || !btn) return;
+    var isCollapsed = grid.classList.toggle('is-collapsed');
+    btn.setAttribute('aria-expanded', isCollapsed ? 'false' : 'true');
+    if (hint) {
+        hint.textContent = isCollapsed ? 'Apri' : 'Chiudi';
+    }
+}
+</script>
 {% endblock %}
