@@ -3496,7 +3496,8 @@ class InserimentoDirettoJollySostitutiTestCase(TestCase):
     """Test completi per l'Inserimento Diretto ore (Jolly e Sostituti) da Bot Telegram e sezione web dedicata."""
 
     def setUp(self):
-        from core.models import Dipendente, Cliente, Squadra
+        from datetime import time, timedelta
+        from core.models import Dipendente, Cliente, Squadra, ProgrammazioneRicorrente
 
         self.jolly = Dipendente.objects.create(
             nome="Luca",
@@ -3529,6 +3530,10 @@ class InserimentoDirettoJollySostitutiTestCase(TestCase):
         self.squadra_multi = Squadra.objects.create(nome="Squadra Doppia", caposquadra=self.sostituto)
         self.squadra_multi.componenti.add(self.sostituto, self.collega)
 
+        # Squadra abbinata al Jolly in programmazione ricorrente
+        self.squadra_jolly = Squadra.objects.create(nome="Squadra Jolly", caposquadra=self.jolly)
+        self.squadra_jolly.componenti.add(self.jolly)
+
         self.cliente1 = Cliente.objects.create(
             ragione_sociale="Azienda Alfa Srl",
             indirizzo_sede="Via Roma 1, Bergamo",
@@ -3540,6 +3545,32 @@ class InserimentoDirettoJollySostitutiTestCase(TestCase):
             indirizzo_sede="Via Verdi 10, Bergamo",
             ore_mensili_contratto=10,
             importo_mensile_contratto=300,
+        )
+        self.cliente3_scaduto = Cliente.objects.create(
+            ragione_sociale="Gamma Scaduto Srl",
+            indirizzo_sede="Via Dante 5, Bergamo",
+            ore_mensili_contratto=8,
+            importo_mensile_contratto=200,
+        )
+
+        # Programmazione ricorrente attiva per cliente1 abbinata a squadra_jolly
+        ProgrammazioneRicorrente.objects.create(
+            cliente=self.cliente1,
+            tipo_ripetizione='SETTIMANALE',
+            giorno_settimana=0,
+            ora_inizio=time(8, 0),
+            durata=2.0,
+            squadra_abituale=self.squadra_jolly,
+        )
+        # Programmazione ricorrente scaduta per cliente3_scaduto (non deve comparire tra gli abbinati attivi)
+        ProgrammazioneRicorrente.objects.create(
+            cliente=self.cliente3_scaduto,
+            tipo_ripetizione='SETTIMANALE',
+            giorno_settimana=1,
+            ora_inizio=time(9, 0),
+            durata=2.0,
+            squadra_abituale=self.squadra_jolly,
+            data_fine_contratto=timezone.localdate() - timedelta(days=5),
         )
 
     def test_pulsante_inserimento_diretto_solo_per_jolly_e_sostituti(self):
@@ -3575,11 +3606,31 @@ class InserimentoDirettoJollySostitutiTestCase(TestCase):
 
         _TELEGRAM_STATE.clear()
 
-        # 1. Jolly clicca Inserimento Diretto -> mostra elenco clienti
+        # 1. Jolly clicca Inserimento Diretto -> mostra i 2 tasti di scelta clienti (abbinati vs altri)
         r1 = handle_telegram_callback(self.jolly.telegram_chat_id, 'menu_inserimento_diretto')
         self.assertIn('Inserimento Diretto Ore', r1['text'])
         btns1 = [b for r in r1['reply_markup']['inline_keyboard'] for b in r]
-        self.assertTrue(any(f'insdir_cli_{self.cliente1.id}' == b.get('callback_data') for b in btns1))
+        cb1 = [b.get('callback_data') for b in btns1]
+        self.assertIn('insdir_cat_miei', cb1)
+        self.assertIn('insdir_cat_altri', cb1)
+        btn_miei = next(b for b in btns1 if b.get('callback_data') == 'insdir_cat_miei')
+        btn_altri = next(b for b in btns1 if b.get('callback_data') == 'insdir_cat_altri')
+        self.assertIn('(1)', btn_miei['text'])
+        self.assertIn('(2)', btn_altri['text'])
+
+        # 1b. Tasto 1 (Clienti Abbinati in programmazione ricorrente) -> solo cliente1
+        r1_miei = handle_telegram_callback(self.jolly.telegram_chat_id, 'insdir_cat_miei')
+        btns_miei = [b.get('callback_data') for r in r1_miei['reply_markup']['inline_keyboard'] for b in r]
+        self.assertIn(f'insdir_cli_{self.cliente1.id}', btns_miei)
+        self.assertNotIn(f'insdir_cli_{self.cliente2.id}', btns_miei)
+        self.assertNotIn(f'insdir_cli_{self.cliente3_scaduto.id}', btns_miei)
+
+        # 1c. Tasto 2 (Tutti gli altri clienti) -> cliente2 e cliente3_scaduto, ma non cliente1
+        r1_altri = handle_telegram_callback(self.jolly.telegram_chat_id, 'insdir_cat_altri')
+        btns_altri = [b.get('callback_data') for r in r1_altri['reply_markup']['inline_keyboard'] for b in r]
+        self.assertNotIn(f'insdir_cli_{self.cliente1.id}', btns_altri)
+        self.assertIn(f'insdir_cli_{self.cliente2.id}', btns_altri)
+        self.assertIn(f'insdir_cli_{self.cliente3_scaduto.id}', btns_altri)
 
         # 2. Cerca cliente scrivendo 'Beta' -> trova unico match e passa subito a selezione data
         r2 = handle_telegram_message(self.jolly.telegram_chat_id, 'Beta')
@@ -3613,11 +3664,13 @@ class InserimentoDirettoJollySostitutiTestCase(TestCase):
 
         tok_jolly = generate_magic_token(self.jolly.pk, self.jolly.codice_fiscale)
 
-        # 1. Apertura pagina dedicata (anche senza privacy_accettata)
+        # 1. Apertura pagina dedicata (anche senza privacy_accettata) con entrambi i tasti categoria
         resp_get = self.client.get(f'/app/inserimento-diretto/?token={tok_jolly}')
         self.assertEqual(resp_get.status_code, 200)
         self.assertContains(resp_get, 'Azienda Alfa Srl')
         self.assertContains(resp_get, 'Studio Beta Snc')
+        self.assertContains(resp_get, 'Clienti Abbinati')
+        self.assertContains(resp_get, 'Tutti gli Altri Clienti')
         self.assertContains(resp_get, 'Inserimento Diretto Ore')
 
         # 2. Salvataggio ore su OGGI in formato ore:minuti (1:34 -> 1.57)

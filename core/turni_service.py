@@ -255,6 +255,30 @@ def get_or_create_squadra_individuale(dipendente):
     return squadra
 
 
+def get_clienti_programmazione_ricorrente_ids(dipendente) -> set:
+    """
+    Restituisce l'insieme (set) degli ID dei Clienti che hanno in anagrafica
+    almeno una ProgrammazioneRicorrente attiva abbinata alla squadra (caposquadra
+    o componente) del dipendente selezionato.
+    """
+    if not dipendente or not getattr(dipendente, 'pk', None):
+        return set()
+
+    from .models import ProgrammazioneRicorrente
+
+    today = timezone.localdate()
+    ids = (
+        ProgrammazioneRicorrente.objects.filter(
+            Q(squadra_abituale__caposquadra=dipendente)
+            | Q(squadra_abituale__componenti=dipendente)
+        )
+        .filter(Q(data_fine_contratto__isnull=True) | Q(data_fine_contratto__gte=today))
+        .values_list('cliente_id', flat=True)
+        .distinct()
+    )
+    return {cid for cid in ids if cid}
+
+
 def registra_ore_inserimento_diretto(
     dipendente,
     cliente,

@@ -474,7 +474,17 @@
                 <div class="field-group">
                     <div class="field-label">
                         <span>🏢 1. Seleziona il Cliente</span>
-                        <span class="field-hint" id="clientCountHint">{{ tutti_clienti|length }} clienti</span>
+                        <span class="field-hint" id="clientCountHint">{% if clienti_ricorrenti %}{{ clienti_ricorrenti|length }}{% else %}{{ altri_clienti|length }}{% endif %} clienti</span>
+                    </div>
+                    <div class="day-toggle" style="margin-bottom: 10px;">
+                        <button type="button" id="btnCatMiei" class="day-btn {% if clienti_ricorrenti %}active{% endif %}" onclick="setCategoriaClienti('miei')">
+                            📋 Clienti Abbinati
+                            <small>{{ clienti_ricorrenti|length }} in programmazione</small>
+                        </button>
+                        <button type="button" id="btnCatAltri" class="day-btn {% if not clienti_ricorrenti %}active{% endif %}" onclick="setCategoriaClienti('altri')">
+                            🏢 Tutti gli Altri Clienti
+                            <small>{{ altri_clienti|length }} clienti</small>
+                        </button>
                     </div>
                     <input
                         type="text"
@@ -486,15 +496,13 @@
                     >
                     <select id="clienteSelect" name="cliente_id" class="select-input" required>
                         <option value="">-- Seleziona un cliente dalla tendina --</option>
-                        {% if clienti_recenti %}
-                        <optgroup label="⭐ Clienti recenti">
-                            {% for c in clienti_recenti %}
+                        <optgroup label="📋 I miei Clienti Abbinati (Programmazione)" data-cat="miei">
+                            {% for c in clienti_ricorrenti %}
                             <option value="{{ c.id }}" data-name="{{ c.ragione_sociale|lower }}">{{ c.ragione_sociale }}</option>
                             {% endfor %}
                         </optgroup>
-                        {% endif %}
-                        <optgroup label="🏢 Tutti i Clienti (A-Z)">
-                            {% for c in tutti_clienti %}
+                        <optgroup label="🏢 Tutti gli Altri Clienti (A-Z)" data-cat="altri">
+                            {% for c in altri_clienti %}
                             <option value="{{ c.id }}" data-name="{{ c.ragione_sociale|lower }}">{{ c.ragione_sociale }}</option>
                             {% endfor %}
                         </optgroup>
@@ -661,20 +669,32 @@
             aggiornaPreview(2, 0);
         }
 
-        // Salva elenco originale clienti per il filtro rapido della tendina
+        // Salva elenco originale clienti separato per i due tasti (Abbinati vs Altri)
         const clienteSelect = document.getElementById('clienteSelect');
-        const allClientOptions = [];
-        const recentClientOptions = [];
+        const mieiClientOptions = [];
+        const altriClientOptions = [];
+        let currentClientCat = {% if clienti_ricorrenti %}'miei'{% else %}'altri'{% endif %};
         if (clienteSelect) {
             const groups = clienteSelect.querySelectorAll('optgroup');
             groups.forEach((grp) => {
-                const isRecent = grp.label.indexOf('recenti') !== -1;
+                const cat = grp.dataset.cat || 'altri';
                 grp.querySelectorAll('option').forEach((opt) => {
                     const item = { value: opt.value, text: opt.textContent, name: (opt.dataset.name || opt.textContent.toLowerCase()) };
-                    if (isRecent) recentClientOptions.push(item);
-                    else allClientOptions.push(item);
+                    if (cat === 'miei') mieiClientOptions.push(item);
+                    else altriClientOptions.push(item);
                 });
             });
+        }
+
+        function setCategoriaClienti(cat) {
+            currentClientCat = (cat === 'miei') ? 'miei' : 'altri';
+            const btnMiei = document.getElementById('btnCatMiei');
+            const btnAltri = document.getElementById('btnCatAltri');
+            if (btnMiei && btnAltri) {
+                btnMiei.classList.toggle('active', currentClientCat === 'miei');
+                btnAltri.classList.toggle('active', currentClientCat === 'altri');
+            }
+            filtraClienti();
         }
 
         function filtraClienti() {
@@ -687,30 +707,22 @@
             defOpt.textContent = q ? '-- Scegli tra i risultati --' : '-- Seleziona un cliente dalla tendina --';
             clienteSelect.appendChild(defOpt);
 
-            let matchCount = 0;
-            if (!q && recentClientOptions.length > 0) {
-                const gRec = document.createElement('optgroup');
-                gRec.label = '⭐ Clienti recenti';
-                recentClientOptions.forEach((c) => {
-                    const o = document.createElement('option');
-                    o.value = c.value;
-                    o.textContent = c.text;
-                    gRec.appendChild(o);
-                });
-                clienteSelect.appendChild(gRec);
-            }
+            const sourceList = (currentClientCat === 'miei') ? mieiClientOptions : altriClientOptions;
+            const gActive = document.createElement('optgroup');
+            gActive.label = q
+                ? '🔍 Clienti trovati'
+                : (currentClientCat === 'miei' ? '📋 Clienti Abbinati (Programmazione)' : '🏢 Tutti gli Altri Clienti (A-Z)');
 
-            const gAll = document.createElement('optgroup');
-            gAll.label = q ? '🔍 Clienti trovati' : '🏢 Tutti i Clienti (A-Z)';
-            const matched = allClientOptions.filter((c) => !q || c.name.indexOf(q) !== -1);
+            const matched = sourceList.filter((c) => !q || c.name.indexOf(q) !== -1);
+            let matchCount = 0;
             matched.forEach((c) => {
                 const o = document.createElement('option');
                 o.value = c.value;
                 o.textContent = c.text;
-                gAll.appendChild(o);
+                gActive.appendChild(o);
                 matchCount++;
             });
-            clienteSelect.appendChild(gAll);
+            clienteSelect.appendChild(gActive);
 
             const hint = document.getElementById('clientCountHint');
             if (hint) {
@@ -722,6 +734,10 @@
             } else if (currentVal && matched.some((c) => c.value === currentVal)) {
                 clienteSelect.value = currentVal;
             }
+        }
+
+        if (clienteSelect) {
+            filtraClienti();
         }
 
         function setModalitaGiorno(mod) {

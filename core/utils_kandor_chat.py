@@ -1642,72 +1642,130 @@ def _parse_ore_e_nota_avvallo(text):
 
 
 def _inizia_inserimento_diretto(dipendente, telegram_chat_id, page=0):
-    """Avvia il flusso nativo Telegram di Inserimento Diretto Ore per Jolly e Sostituti."""
+    """Avvia il flusso nativo Telegram di Inserimento Diretto Ore mostrando i 2 tasti di scelta clienti."""
     if not dipendente or not (getattr(dipendente, 'is_jolly', False) or getattr(dipendente, 'is_sostituto', False)):
         return {
             'text': "⛔ La funzione Inserimento Diretto è riservata agli operatori Jolly e Sostituti.",
             'reply_markup': get_main_menu(dipendente)
         }
 
-    page = max(0, int(page or 0))
+    from .turni_service import get_clienti_programmazione_ricorrente_ids
+    ricorrenti_ids = get_clienti_programmazione_ricorrente_ids(dipendente)
+    miei_count = Cliente.objects.filter(pk__in=ricorrenti_ids).count()
+    altri_count = Cliente.objects.exclude(pk__in=ricorrenti_ids).count()
+
     _TELEGRAM_STATE[telegram_chat_id] = {
         'action': 'inserimento_diretto',
         'step': 'cliente',
-        'page': page,
+        'mode': 'scelta',
+        'page': 0,
     }
 
+    kb = [
+        [{'text': f"📋 I miei Clienti Abbinati ({miei_count})", 'callback_data': 'insdir_cat_miei'}],
+        [{'text': f"🏢 Tutti gli Altri Clienti ({altri_count})", 'callback_data': 'insdir_cat_altri'}],
+        [{'text': '❌ Annulla', 'callback_data': 'menu_start'}],
+    ]
+
+    return {
+        'text': (
+            "➕ *Inserimento Diretto Ore (1/3 — Scegli Elenco Clienti)*\n\n"
+            f"Scegli quale lista vuoi aprire:\n"
+            f"• *I miei Clienti Abbinati ({miei_count})*: clienti che hanno in anagrafica la tua squadra o te come programmazione ricorrente.\n"
+            f"• *Tutti gli Altri Clienti ({altri_count})*: tutti gli altri cantieri/clienti aziendali.\n\n"
+            f"Puoi anche **scrivere direttamente il nome** del cliente qui in chat per cercarlo subito:"
+        ),
+        'reply_markup': {'inline_keyboard': kb},
+        'parse_mode': 'Markdown',
+    }
+
+
+def _insdir_mostra_lista_clienti(dipendente, telegram_chat_id, mode='miei', page=0):
+    """Mostra l'elenco paginato dei clienti abbinati in programmazione ricorrente oppure di tutti gli altri clienti."""
+    if not dipendente or not (getattr(dipendente, 'is_jolly', False) or getattr(dipendente, 'is_sostituto', False)):
+        return {
+            'text': "⛔ La funzione Inserimento Diretto è riservata agli operatori Jolly e Sostituti.",
+            'reply_markup': get_main_menu(dipendente)
+        }
+
+    from .turni_service import get_clienti_programmazione_ricorrente_ids
+    ricorrenti_ids = get_clienti_programmazione_ricorrente_ids(dipendente)
+
+    mode = 'miei' if mode == 'miei' else 'altri'
+    page = max(0, int(page or 0))
+    if mode == 'miei':
+        qs = Cliente.objects.filter(pk__in=ricorrenti_ids).order_by('ragione_sociale')
+        titolo_lista = "📋 I miei Clienti Abbinati (Programmazione Ricorrente)"
+        switch_btn = {'text': '🏢 Vedi Tutti gli Altri Clienti', 'callback_data': 'insdir_cat_altri'}
+    else:
+        qs = Cliente.objects.exclude(pk__in=ricorrenti_ids).order_by('ragione_sociale')
+        titolo_lista = "🏢 Tutti gli Altri Clienti"
+        switch_btn = {'text': '📋 Vedi i miei Clienti Abbinati', 'callback_data': 'insdir_cat_miei'}
+
     per_page = 8
-    tutti_qs = Cliente.objects.all().order_by('ragione_sociale')
-    totale = tutti_qs.count()
+    totale = qs.count()
     tot_pagine = max(1, (totale + per_page - 1) // per_page)
     if page >= tot_pagine:
         page = tot_pagine - 1
 
-    kb = []
+    _TELEGRAM_STATE[telegram_chat_id] = {
+        'action': 'inserimento_diretto',
+        'step': 'cliente',
+        'mode': mode,
+        'page': page,
+    }
 
-    # Alla prima pagina mostra in cima fino a 4 clienti recenti dell'operatore
-    if page == 0:
-        today = timezone.localdate()
-        recent_tts = (
-            TimeTracking.objects.filter(
-                dipendente=dipendente,
-                assegnazione__turno__data__gte=today - timedelta(days=60),
-                assegnazione__cliente__isnull=False,
+    if totale == 0:
+        if mode == 'miei':
+            msg_empty = (
+                f"*{titolo_lista}*\n\n"
+                "Non risultano clienti con programmazione ricorrente abbinata alla tua squadra in anagrafica.\n"
+                "Puoi aprire la lista di tutti gli altri clienti oppure scrivere il nome qui in chat:"
             )
-            .select_related('assegnazione__cliente')
-            .order_by('-assegnazione__turno__data', '-id')[:25]
-        )
-        seen_rec = set()
-        for rtt in recent_tts:
-            cli = rtt.assegnazione.cliente
-            if cli.id not in seen_rec:
-                seen_rec.add(cli.id)
-                kb.append([{'text': f"⭐ {cli.ragione_sociale[:30]}", 'callback_data': f"insdir_cli_{cli.id}"}])
-                if len(seen_rec) >= 4:
-                    break
+        else:
+            msg_empty = (
+                f"*{titolo_lista}*\n\n"
+                "Tutti i clienti presenti risultano già abbinati alla tua programmazione ricorrente."
+            )
+        return {
+            'text': msg_empty,
+            'reply_markup': {
+                'inline_keyboard': [
+                    [switch_btn],
+                    [{'text': '⬅ Indietro', 'callback_data': 'menu_inserimento_diretto'},
+                     {'text': '❌ Annulla', 'callback_data': 'menu_start'}],
+                ]
+            },
+            'parse_mode': 'Markdown',
+        }
 
+    kb = []
     offset = page * per_page
-    clienti_pag = list(tutti_qs[offset:offset + per_page])
+    clienti_pag = list(qs[offset:offset + per_page])
+    icon = "📋" if mode == 'miei' else "🏢"
     for c in clienti_pag:
-        kb.append([{'text': f"🏢 {c.ragione_sociale[:32]}", 'callback_data': f"insdir_cli_{c.id}"}])
+        kb.append([{'text': f"{icon} {c.ragione_sociale[:32]}", 'callback_data': f"insdir_cli_{c.id}"}])
 
-    # Navigazione pagine elenco clienti
     if tot_pagine > 1:
         nav_row = []
         if page > 0:
-            nav_row.append({'text': '⬅ Prec', 'callback_data': f"insdir_cli_page_{page - 1}"})
+            nav_row.append({'text': '⬅ Prec', 'callback_data': f"insdir_cli_page_{mode}_{page - 1}"})
         nav_row.append({'text': f"📄 {page + 1}/{tot_pagine}", 'callback_data': 'insdir_noop'})
         if page < tot_pagine - 1:
-            nav_row.append({'text': 'Succ ➡', 'callback_data': f"insdir_cli_page_{page + 1}"})
+            nav_row.append({'text': 'Succ ➡', 'callback_data': f"insdir_cli_page_{mode}_{page + 1}"})
         kb.append(nav_row)
 
-    kb.append([{'text': '❌ Annulla', 'callback_data': 'menu_start'}])
+    kb.append([switch_btn])
+    kb.append([
+        {'text': '⬅ Indietro', 'callback_data': 'menu_inserimento_diretto'},
+        {'text': '❌ Annulla', 'callback_data': 'menu_start'},
+    ])
 
     return {
         'text': (
-            "➕ *Inserimento Diretto Ore (1/3 — Cliente)*\n\n"
-            f"Seleziona il cliente dalla lista qui sotto ({totale} clienti, usa ⬅/➡ per sfogliare) "
-            f"oppure **scrivi il nome** (o parte del nome) qui in chat per cercarlo subito:"
+            f"➕ *Inserimento Diretto Ore (1/3 — {titolo_lista})*\n\n"
+            f"Seleziona il cliente ({totale} clienti, usa ⬅/➡ per sfogliare) "
+            f"oppure **scrivi il nome** qui in chat per cercarlo subito:"
         ),
         'reply_markup': {'inline_keyboard': kb},
         'parse_mode': 'Markdown',
@@ -3420,16 +3478,44 @@ def handle_telegram_callback(telegram_chat_id, callback_data, sender_name="Utent
     if callback_data == 'menu_inserimento_diretto':
         return _inizia_inserimento_diretto(dipendente, telegram_chat_id, page=0)
 
+    if callback_data == 'insdir_cat_miei':
+        return _insdir_mostra_lista_clienti(dipendente, telegram_chat_id, mode='miei', page=0)
+
+    if callback_data == 'insdir_cat_altri':
+        return _insdir_mostra_lista_clienti(dipendente, telegram_chat_id, mode='altri', page=0)
+
     if callback_data == 'insdir_noop':
         st = _TELEGRAM_STATE.get(telegram_chat_id, {})
+        mode = st.get('mode')
+        if mode in ('miei', 'altri'):
+            return _insdir_mostra_lista_clienti(dipendente, telegram_chat_id, mode=mode, page=st.get('page', 0))
         return _inizia_inserimento_diretto(dipendente, telegram_chat_id, page=st.get('page', 0))
 
     if callback_data.startswith('insdir_cli_page_'):
-        try:
-            pg = int(callback_data.replace('insdir_cli_page_', ''))
-        except ValueError:
-            pg = 0
-        return _inizia_inserimento_diretto(dipendente, telegram_chat_id, page=pg)
+        raw_pg = callback_data.replace('insdir_cli_page_', '').strip()
+        st = _TELEGRAM_STATE.get(telegram_chat_id, {})
+        mode = st.get('mode', 'altri')
+        pg = 0
+        if raw_pg.startswith('miei_'):
+            mode = 'miei'
+            try:
+                pg = int(raw_pg.replace('miei_', ''))
+            except ValueError:
+                pg = 0
+        elif raw_pg.startswith('altri_'):
+            mode = 'altri'
+            try:
+                pg = int(raw_pg.replace('altri_', ''))
+            except ValueError:
+                pg = 0
+        else:
+            try:
+                pg = int(raw_pg)
+            except ValueError:
+                pg = 0
+            if mode not in ('miei', 'altri'):
+                mode = 'altri'
+        return _insdir_mostra_lista_clienti(dipendente, telegram_chat_id, mode=mode, page=pg)
 
     if callback_data.startswith('insdir_cli_'):
         try:

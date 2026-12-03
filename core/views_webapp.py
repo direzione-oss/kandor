@@ -1268,7 +1268,12 @@ def dipendente_inserimento_diretto_view(request):
     if getattr(dip, 'is_sostituto', False):
         ruoli_badges.append('Sostituto')
 
+    from .turni_service import get_clienti_programmazione_ricorrente_ids
+    ricorrenti_ids = get_clienti_programmazione_ricorrente_ids(dip)
+
     tutti_clienti = list(Cliente.objects.all().order_by('ragione_sociale'))
+    clienti_ricorrenti = [c for c in tutti_clienti if c.id in ricorrenti_ids]
+    altri_clienti = [c for c in tutti_clienti if c.id not in ricorrenti_ids]
 
     # Clienti recenti su cui questo operatore ha lavorato negli ultimi 60 giorni
     clienti_recenti_ids = []
@@ -1325,6 +1330,8 @@ def dipendente_inserimento_diretto_view(request):
         'yesterday_iso': yesterday.isoformat(),
         'today_str': today_str,
         'tutti_clienti': tutti_clienti,
+        'clienti_ricorrenti': clienti_ricorrenti,
+        'altri_clienti': altri_clienti,
         'clienti_recenti': clienti_recenti,
         'ultimi_inserimenti': ultimi_inserimenti,
         'magic_token': magic_token,
