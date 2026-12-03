@@ -3545,25 +3545,64 @@ class InserimentoDirettoJollySostitutiTestCase(TestCase):
     def test_pulsante_inserimento_diretto_solo_per_jolly_e_sostituti(self):
         from core.utils_kandor_chat import get_turni_oggi_keyboard
 
-        # Jolly vede il pulsante Inserimento Diretto con url standard (evita blocco Mini App Telegram)
+        # Jolly vede il pulsante Inserimento Diretto 100% nativo (callback_data, nessun link esterno VPS)
         kb_jolly = get_turni_oggi_keyboard(self.jolly)['inline_keyboard']
         flat_jolly = [btn for row in kb_jolly for btn in row]
         direct_jolly = [b for b in flat_jolly if 'Inserimento Diretto' in b.get('text', '')]
         self.assertEqual(len(direct_jolly), 1)
-        self.assertIn('url', direct_jolly[0])
-        self.assertIn('/app/inserimento-diretto/?token=', direct_jolly[0]['url'])
+        self.assertEqual(direct_jolly[0].get('callback_data'), 'menu_inserimento_diretto')
+        self.assertNotIn('url', direct_jolly[0])
+        self.assertNotIn('web_app', direct_jolly[0])
 
         # Sostituto vede il pulsante Inserimento Diretto
         kb_sost = get_turni_oggi_keyboard(self.sostituto)['inline_keyboard']
         flat_sost = [btn for row in kb_sost for btn in row]
         direct_sost = [b for b in flat_sost if 'Inserimento Diretto' in b.get('text', '')]
         self.assertEqual(len(direct_sost), 1)
+        self.assertEqual(direct_sost[0].get('callback_data'), 'menu_inserimento_diretto')
 
         # Dipendente normale NON vede il pulsante Inserimento Diretto
         kb_norm = get_turni_oggi_keyboard(self.collega)['inline_keyboard']
         flat_norm = [btn for row in kb_norm for btn in row]
         direct_norm = [b for b in flat_norm if 'Inserimento Diretto' in b.get('text', '')]
         self.assertEqual(len(direct_norm), 0)
+
+    def test_flusso_nativo_telegram_inserimento_diretto(self):
+        from decimal import Decimal
+        from core.utils_kandor_chat import handle_telegram_callback, handle_telegram_message, _TELEGRAM_STATE
+        from core.models import TimeTracking
+        from core.utils_ore import format_ore_hhmm
+
+        _TELEGRAM_STATE.clear()
+
+        # 1. Jolly clicca Inserimento Diretto -> mostra elenco clienti
+        r1 = handle_telegram_callback(self.jolly.telegram_chat_id, 'menu_inserimento_diretto')
+        self.assertIn('Inserimento Diretto Ore', r1['text'])
+        btns1 = [b for r in r1['reply_markup']['inline_keyboard'] for b in r]
+        self.assertTrue(any(f'insdir_cli_{self.cliente1.id}' == b.get('callback_data') for b in btns1))
+
+        # 2. Cerca cliente scrivendo 'Beta' -> trova unico match e passa subito a selezione data
+        r2 = handle_telegram_message(self.jolly.telegram_chat_id, 'Beta')
+        self.assertIn('Studio Beta Snc', r2['text'])
+        self.assertIn('Giorno', r2['text'])
+
+        # 3. Scrive data manuale '01/12/2026' -> passa a selezione ore:minuti
+        r3 = handle_telegram_message(self.jolly.telegram_chat_id, '01/12/2026')
+        self.assertIn('Ore:Minuti', r3['text'])
+
+        # 4. Scrive ore in formato ore:minuti '1:34' -> salva sul DB con precisione minuti
+        r4 = handle_telegram_message(self.jolly.telegram_chat_id, '1:34')
+        self.assertIn('Inserimento Diretto Salvato', r4['text'])
+        self.assertIn('1:34', r4['text'])
+
+        tt = TimeTracking.objects.get(dipendente=self.jolly, assegnazione__cliente=self.cliente2)
+        self.assertEqual(tt.ore_dichiarate, Decimal('1.57'))
+        self.assertEqual(format_ore_hhmm(tt.ore_dichiarate), '1:34')
+        self.assertEqual(tt.assegnazione.turno.data.isoformat(), '2026-12-01')
+
+        # 5. Dipendente normale che prova callback -> bloccato
+        r_deny = handle_telegram_callback(self.collega.telegram_chat_id, 'menu_inserimento_diretto')
+        self.assertIn('riservata', r_deny['text'])
 
     def test_pagina_e_salvataggio_inserimento_diretto_oggi_e_data(self):
         from decimal import Decimal

@@ -1516,6 +1516,397 @@ def _gestisci_testo_assegna_turno(dipendente, telegram_chat_id, text, state):
     return _inizia_assegna_turno(dipendente, telegram_chat_id)
 
 
+# ==============================================================================
+# INSERIMENTO DIRETTO ORE (JOLLY & SOSTITUTI) — 100% NATIVO IN CHAT TELEGRAM
+# ==============================================================================
+
+def _parse_data_inserimento_diretto(text):
+    """Estrae una data (passata o odierna) da testo italiano (oggi, ieri, 01/12, 01/12/2026, YYYY-MM-DD)."""
+    raw = (text or '').strip().lower()
+    today = timezone.localdate()
+    if raw in ('oggi', 'today'):
+        return today
+    if raw in ('ieri', 'yesterday'):
+        return today - timedelta(days=1)
+    if raw in ('altro ieri', "l'altro ieri", 'laltro ieri', 'avantieri'):
+        return today - timedelta(days=2)
+    m = re.match(r'^(\d{1,2})[/.-](\d{1,2})(?:[/.-](\d{2,4}))?$', raw)
+    if m:
+        day = int(m.group(1))
+        month = int(m.group(2))
+        year = int(m.group(3)) if m.group(3) else today.year
+        if year < 100:
+            year += 2000
+        try:
+            d = date(year, month, day)
+            # Se l'anno non è indicato e la data cade molto nel futuro (es. a gennaio si inserisce dicembre), usa l'anno scorso
+            if not m.group(3) and (d - today).days > 30:
+                d = date(year - 1, month, day)
+            return d
+        except ValueError:
+            return None
+    try:
+        return datetime.strptime(raw, '%Y-%m-%d').date()
+    except ValueError:
+        return None
+
+
+def _parse_ore_minuti_diretto(text):
+    """
+    Analizza una durata in formato ore:minuti (es. '1:34', '4:00', '0:45', '1h30', '4')
+    restituendo (Decimal ore, str hhmm) oppure (None, None) se non valida.
+    """
+    from .utils_ore import parse_ore_input
+    raw = (text or '').strip().lower()
+    if not raw:
+        return None, None
+
+    # Formato esplicito H:MM
+    m_hm = re.match(r'^(\d{1,2})\s*:\s*(\d{1,2})$', raw)
+    if m_hm:
+        h = int(m_hm.group(1))
+        mins = int(m_hm.group(2))
+        if mins >= 60 or h > 24 or (h == 0 and mins == 0) or (h == 24 and mins > 0):
+            return None, None
+        ore_dec = parse_ore_input(f"{h}:{mins:02d}")
+        return ore_dec, f"{h}:{mins:02d}"
+
+    # Supporto tollerante per '1h30', '1h 30m', '4 ore'
+    m_h = re.match(r'^(\d{1,2})\s*(?:h|or[ae])(?:\s*(\d{1,2})\s*(?:m|min|\')?)?$', raw)
+    if m_h:
+        h = int(m_h.group(1))
+        mins = int(m_h.group(2) or 0)
+        if mins >= 60 or h > 24 or (h == 0 and mins == 0) or (h == 24 and mins > 0):
+            return None, None
+        ore_dec = parse_ore_input(f"{h}:{mins:02d}")
+        return ore_dec, f"{h}:{mins:02d}"
+
+    # Numero intero ore (es. '4' -> 4:00)
+    m_only_h = re.match(r'^(\d{1,2})$', raw)
+    if m_only_h:
+        h = int(m_only_h.group(1))
+        if h <= 0 or h > 24:
+            return None, None
+        ore_dec = parse_ore_input(f"{h}:00")
+        return ore_dec, f"{h}:00"
+
+    return None, None
+
+
+def _inizia_inserimento_diretto(dipendente, telegram_chat_id, page=0):
+    """Avvia il flusso nativo Telegram di Inserimento Diretto Ore per Jolly e Sostituti."""
+    if not dipendente or not (getattr(dipendente, 'is_jolly', False) or getattr(dipendente, 'is_sostituto', False)):
+        return {
+            'text': "⛔ La funzione Inserimento Diretto è riservata agli operatori Jolly e Sostituti.",
+            'reply_markup': get_main_menu(dipendente)
+        }
+
+    page = max(0, int(page or 0))
+    _TELEGRAM_STATE[telegram_chat_id] = {
+        'action': 'inserimento_diretto',
+        'step': 'cliente',
+        'page': page,
+    }
+
+    per_page = 8
+    tutti_qs = Cliente.objects.all().order_by('ragione_sociale')
+    totale = tutti_qs.count()
+    tot_pagine = max(1, (totale + per_page - 1) // per_page)
+    if page >= tot_pagine:
+        page = tot_pagine - 1
+
+    kb = []
+
+    # Alla prima pagina mostra in cima fino a 4 clienti recenti dell'operatore
+    if page == 0:
+        today = timezone.localdate()
+        recent_tts = (
+            TimeTracking.objects.filter(
+                dipendente=dipendente,
+                assegnazione__turno__data__gte=today - timedelta(days=60),
+                assegnazione__cliente__isnull=False,
+            )
+            .select_related('assegnazione__cliente')
+            .order_by('-assegnazione__turno__data', '-id')[:25]
+        )
+        seen_rec = set()
+        for rtt in recent_tts:
+            cli = rtt.assegnazione.cliente
+            if cli.id not in seen_rec:
+                seen_rec.add(cli.id)
+                kb.append([{'text': f"⭐ {cli.ragione_sociale[:30]}", 'callback_data': f"insdir_cli_{cli.id}"}])
+                if len(seen_rec) >= 4:
+                    break
+
+    offset = page * per_page
+    clienti_pag = list(tutti_qs[offset:offset + per_page])
+    for c in clienti_pag:
+        kb.append([{'text': f"🏢 {c.ragione_sociale[:32]}", 'callback_data': f"insdir_cli_{c.id}"}])
+
+    # Navigazione pagine elenco clienti
+    if tot_pagine > 1:
+        nav_row = []
+        if page > 0:
+            nav_row.append({'text': '⬅ Prec', 'callback_data': f"insdir_cli_page_{page - 1}"})
+        nav_row.append({'text': f"📄 {page + 1}/{tot_pagine}", 'callback_data': 'insdir_noop'})
+        if page < tot_pagine - 1:
+            nav_row.append({'text': 'Succ ➡', 'callback_data': f"insdir_cli_page_{page + 1}"})
+        kb.append(nav_row)
+
+    kb.append([{'text': '❌ Annulla', 'callback_data': 'menu_start'}])
+
+    return {
+        'text': (
+            "➕ *Inserimento Diretto Ore (1/3 — Cliente)*\n\n"
+            f"Seleziona il cliente dalla lista qui sotto ({totale} clienti, usa ⬅/➡ per sfogliare) "
+            f"oppure **scrivi il nome** (o parte del nome) qui in chat per cercarlo subito:"
+        ),
+        'reply_markup': {'inline_keyboard': kb},
+        'parse_mode': 'Markdown',
+    }
+
+
+def _insdir_mostra_selezione_data(dipendente, telegram_chat_id, cliente_obj):
+    """Step 2 dell'Inserimento Diretto: scelta del giorno (Oggi o Altra Data)."""
+    st = _TELEGRAM_STATE.get(telegram_chat_id, {})
+    st.update({
+        'action': 'inserimento_diretto',
+        'step': 'data',
+        'cliente_id': cliente_obj.id,
+        'cliente_nome': cliente_obj.ragione_sociale,
+    })
+    _TELEGRAM_STATE[telegram_chat_id] = st
+
+    today = timezone.localdate()
+    giorni_it = ['Lun', 'Mar', 'Mer', 'Gio', 'Ven', 'Sab', 'Dom']
+
+    def _lbl(d, prefix=""):
+        return f"{prefix}{giorni_it[d.weekday()]} {d.strftime('%d/%m')}"
+
+    d0 = today
+    d1 = today - timedelta(days=1)
+    d2 = today - timedelta(days=2)
+    d3 = today - timedelta(days=3)
+    d4 = today - timedelta(days=4)
+
+    kb = [
+        [{'text': f"📅 Oggi ({d0.strftime('%d/%m/%Y')})", 'callback_data': f"insdir_data_{d0.isoformat()}"}],
+        [
+            {'text': _lbl(d1, "Ieri: "), 'callback_data': f"insdir_data_{d1.isoformat()}"},
+            {'text': _lbl(d2), 'callback_data': f"insdir_data_{d2.isoformat()}"},
+        ],
+        [
+            {'text': _lbl(d3), 'callback_data': f"insdir_data_{d3.isoformat()}"},
+            {'text': _lbl(d4), 'callback_data': f"insdir_data_{d4.isoformat()}"},
+        ],
+        [{'text': "🗓️ Inserisci un'altra data", 'callback_data': 'insdir_data_custom'}],
+        [
+            {'text': '⬅ Cambia Cliente', 'callback_data': 'menu_inserimento_diretto'},
+            {'text': '❌ Annulla', 'callback_data': 'menu_start'},
+        ],
+    ]
+
+    return {
+        'text': (
+            f"➕ *Inserimento Diretto Ore (2/3 — Giorno)*\n\n"
+            f"🏢 Cliente: *{cliente_obj.ragione_sociale}*\n\n"
+            f"📅 Seleziona **Oggi** o uno dei giorni recenti, oppure **scrivi la data** qui in chat "
+            f"(es. `01/12` o `01/12/2026`):"
+        ),
+        'reply_markup': {'inline_keyboard': kb},
+        'parse_mode': 'Markdown',
+    }
+
+
+def _insdir_mostra_selezione_ore(dipendente, telegram_chat_id, st):
+    """Step 3 dell'Inserimento Diretto: inserimento ore in formato ore:minuti."""
+    st['action'] = 'inserimento_diretto'
+    st['step'] = 'ore'
+    _TELEGRAM_STATE[telegram_chat_id] = st
+
+    cli_nome = st.get('cliente_nome', 'Cliente')
+    dt_iso = st.get('data', '')
+    try:
+        dt_fmt = datetime.strptime(dt_iso, '%Y-%m-%d').strftime('%d/%m/%Y')
+    except Exception:
+        dt_fmt = dt_iso
+
+    kb = [
+        [
+            {'text': '0:30', 'callback_data': 'insdir_ore_0_30'},
+            {'text': '1:00', 'callback_data': 'insdir_ore_1_00'},
+            {'text': '1:30', 'callback_data': 'insdir_ore_1_30'},
+            {'text': '2:00', 'callback_data': 'insdir_ore_2_00'},
+        ],
+        [
+            {'text': '2:30', 'callback_data': 'insdir_ore_2_30'},
+            {'text': '3:00', 'callback_data': 'insdir_ore_3_00'},
+            {'text': '3:30', 'callback_data': 'insdir_ore_3_30'},
+            {'text': '4:00', 'callback_data': 'insdir_ore_4_00'},
+        ],
+        [
+            {'text': '5:00', 'callback_data': 'insdir_ore_5_00'},
+            {'text': '6:00', 'callback_data': 'insdir_ore_6_00'},
+            {'text': '7:00', 'callback_data': 'insdir_ore_7_00'},
+            {'text': '8:00', 'callback_data': 'insdir_ore_8_00'},
+        ],
+        [
+            {'text': '⬅ Cambia Giorno', 'callback_data': 'insdir_back_data'},
+            {'text': '❌ Annulla', 'callback_data': 'menu_start'},
+        ],
+    ]
+
+    return {
+        'text': (
+            f"➕ *Inserimento Diretto Ore (3/3 — Ore:Minuti)*\n\n"
+            f"🏢 Cliente: *{cli_nome}*\n"
+            f"📅 Giorno: *{dt_fmt}*\n\n"
+            f"⏱ **Scrivi le ore lavorate** nel formato `ore:minuti` "
+            f"(es. `1:30`, `2:45`, `4:00`, `0:45`) oppure tocca uno dei pulsanti rapidi qui sotto:"
+        ),
+        'reply_markup': {'inline_keyboard': kb},
+        'parse_mode': 'Markdown',
+    }
+
+
+def _insdir_salva_ore(dipendente, telegram_chat_id, st, ore_dec):
+    """Salva le ore dell'inserimento diretto e mostra la conferma in chat Telegram."""
+    cliente_id = st.get('cliente_id')
+    dt_iso = st.get('data')
+    cliente = Cliente.objects.filter(pk=cliente_id).first() if cliente_id else None
+    if not cliente or not dt_iso:
+        _TELEGRAM_STATE.pop(telegram_chat_id, None)
+        return {
+            'text': "⚠️ Sessione di inserimento scaduta. Riprova premendo ➕ Inserimento Diretto.",
+            'reply_markup': get_main_menu(dipendente),
+        }
+
+    try:
+        data_turno = datetime.strptime(dt_iso, '%Y-%m-%d').date()
+    except ValueError:
+        _TELEGRAM_STATE.pop(telegram_chat_id, None)
+        return {
+            'text': "⚠️ Data non valida. Riprova.",
+            'reply_markup': get_main_menu(dipendente),
+        }
+
+    _TELEGRAM_STATE.pop(telegram_chat_id, None)
+
+    from .turni_service import registra_ore_inserimento_diretto
+    res = registra_ore_inserimento_diretto(
+        dipendente=dipendente,
+        cliente=cliente,
+        data_turno=data_turno,
+        ore_dec=ore_dec,
+        source='TELEGRAM',
+        notifica_telegram=False,
+    )
+    if not res.get('ok'):
+        return {
+            'text': f"⚠️ {res.get('error', 'Errore durante il salvataggio delle ore.')}",
+            'reply_markup': get_main_menu(dipendente),
+        }
+
+    azione = "registrate" if res.get('created') else "aggiornate"
+    return {
+        'text': (
+            f"✅ *Inserimento Diretto Salvato!*\n\n"
+            f"🏢 Cliente: *{res['cliente_nome']}*\n"
+            f"📅 Giorno: *{res['data_str']}*\n"
+            f"⏱ Ore {azione}: *{res['ore_hhmm']}* ({res['ore_estese']})\n\n"
+            f"Le ore sono state inviate all'ufficio per la validazione. 👍"
+        ),
+        'reply_markup': {
+            'inline_keyboard': [
+                [{'text': '➕ Inserisci altre ore', 'callback_data': 'menu_inserimento_diretto'}],
+                [{'text': '↩ Menu Principale', 'callback_data': 'menu_start'}],
+            ]
+        },
+        'parse_mode': 'Markdown',
+    }
+
+
+def _gestisci_testo_inserimento_diretto(dipendente, telegram_chat_id, text, state):
+    """Gestisce l'input testuale (ricerca cliente, data manuale o ore:minuti) nell'Inserimento Diretto."""
+    clean_in = normalize_text(text)
+    if clean_in in ('/annulla', 'annulla', 'esci', 'indietro', '/cancel', 'cancel'):
+        _TELEGRAM_STATE.pop(telegram_chat_id, None)
+        return {
+            'text': "❌ Inserimento diretto annullato.",
+            'reply_markup': get_main_menu(dipendente),
+        }
+
+    step = state.get('step', 'cliente')
+
+    if step == 'cliente':
+        query = (text or '').strip()
+        clienti = list(
+            Cliente.objects.filter(
+                Q(ragione_sociale__icontains=query) | Q(indirizzo_sede__icontains=query)
+            ).order_by('ragione_sociale')[:10]
+        )
+        if not clienti:
+            return {
+                'text': (
+                    f"⚠️ Nessun cliente trovato con *'{query}'*.\n\n"
+                    f"Riprova scrivendo un'altra parte del nome, oppure torna all'elenco completo:"
+                ),
+                'reply_markup': {
+                    'inline_keyboard': [
+                        [{'text': '📋 Torna alla lista clienti', 'callback_data': 'menu_inserimento_diretto'}],
+                        [{'text': '❌ Annulla', 'callback_data': 'menu_start'}],
+                    ]
+                },
+                'parse_mode': 'Markdown',
+            }
+
+        if len(clienti) == 1:
+            return _insdir_mostra_selezione_data(dipendente, telegram_chat_id, clienti[0])
+
+        kb = [[{'text': f"🏢 {c.ragione_sociale[:32]}", 'callback_data': f"insdir_cli_{c.id}"}] for c in clienti]
+        kb.append([
+            {'text': '📋 Lista completa', 'callback_data': 'menu_inserimento_diretto'},
+            {'text': '❌ Annulla', 'callback_data': 'menu_start'},
+        ])
+        return {
+            'text': (
+                f"🔍 Risultati per *'{query}'* ({len(clienti)} clienti trovati):\n"
+                f"Tocca il cliente per proseguire:"
+            ),
+            'reply_markup': {'inline_keyboard': kb},
+            'parse_mode': 'Markdown',
+        }
+
+    if step == 'data':
+        parsed_d = _parse_data_inserimento_diretto(text)
+        if not parsed_d:
+            return {
+                'text': (
+                    "⚠️ Formato data non riconosciuto.\n\n"
+                    "Scrivi ad esempio `oggi`, `ieri`, `01/12` oppure `01/12/2026` (o /annulla per uscire)."
+                ),
+                'parse_mode': 'Markdown',
+            }
+        state['data'] = parsed_d.isoformat()
+        return _insdir_mostra_selezione_ore(dipendente, telegram_chat_id, state)
+
+    if step == 'ore':
+        ore_dec, hhmm = _parse_ore_minuti_diretto(text)
+        if ore_dec is None:
+            return {
+                'text': (
+                    "⚠️ Formato ore non valido.\n\n"
+                    "Scrivi le ore nel formato `ore:minuti` (es. `1:30`, `2:45`, `4:00`, `0:45`) "
+                    "con minuti da `00` a `59`, oppure tocca un pulsante rapido:"
+                ),
+                'reply_markup': _insdir_mostra_selezione_ore(dipendente, telegram_chat_id, state)['reply_markup'],
+                'parse_mode': 'Markdown',
+            }
+        return _insdir_salva_ore(dipendente, telegram_chat_id, state, ore_dec)
+
+    return _inizia_inserimento_diretto(dipendente, telegram_chat_id)
+
+
 def get_main_menu(dipendente=None):
     """Ritorna il menu principale con bottoni inline."""
     from django.conf import settings
@@ -1584,11 +1975,7 @@ def get_turni_oggi_keyboard(dipendente):
         if not keyboard:
             keyboard.append([{'text': '— Nessun turno oggi —', 'callback_data': 'menu_start'}])
         if dipendente and (getattr(dipendente, 'is_jolly', False) or getattr(dipendente, 'is_sostituto', False)):
-            from django.conf import settings as _dj_settings
-            from .security_service import get_dipendente_inserimento_diretto_url
-            _base_url = getattr(_dj_settings, 'PUBLIC_BASE_URL', 'https://kandor.187.126.30.207.sslip.io').rstrip('/')
-            _direct_url = get_dipendente_inserimento_diretto_url(dipendente, base_url=_base_url)
-            keyboard.append([{'text': '➕ Inserimento Diretto', 'url': _direct_url}])
+            keyboard.append([{'text': '➕ Inserimento Diretto', 'callback_data': 'menu_inserimento_diretto'}])
         keyboard.append([{'text': '↩ Menu Principale', 'callback_data': 'menu_start'}])
         return {'inline_keyboard': keyboard}
     except Exception as e:
@@ -2064,6 +2451,10 @@ def handle_telegram_message(telegram_chat_id, text, sender_name="Utente"):
         # Procedura Assegna Turno a Jolly (Responsabile)
         if action == 'assegna_turno':
             return _gestisci_testo_assegna_turno(dipendente, telegram_chat_id, text, state)
+
+        # Procedura Inserimento Diretto Ore (Jolly / Sostituti)
+        if action == 'inserimento_diretto':
+            return _gestisci_testo_inserimento_diretto(dipendente, telegram_chat_id, text, state)
 
         # Attesa dati nuovo cliente (Responsabile)
         if action == 'attesa_dati_nuovo_cliente':
@@ -2915,6 +3306,74 @@ def handle_telegram_callback(telegram_chat_id, callback_data, sender_name="Utent
             'text': _msg_ore,
             'reply_markup': get_turni_oggi_keyboard(dipendente)
         }
+
+    # Inserimento Diretto Ore (Jolly e Sostituti) — 100% nativo in chat Telegram
+    if callback_data == 'menu_inserimento_diretto':
+        return _inizia_inserimento_diretto(dipendente, telegram_chat_id, page=0)
+
+    if callback_data == 'insdir_noop':
+        st = _TELEGRAM_STATE.get(telegram_chat_id, {})
+        return _inizia_inserimento_diretto(dipendente, telegram_chat_id, page=st.get('page', 0))
+
+    if callback_data.startswith('insdir_cli_page_'):
+        try:
+            pg = int(callback_data.replace('insdir_cli_page_', ''))
+        except ValueError:
+            pg = 0
+        return _inizia_inserimento_diretto(dipendente, telegram_chat_id, page=pg)
+
+    if callback_data.startswith('insdir_cli_'):
+        try:
+            cid = int(callback_data.replace('insdir_cli_', ''))
+            cli = Cliente.objects.filter(pk=cid).first()
+        except ValueError:
+            cli = None
+        if not cli:
+            return {'text': "Cliente non trovato.", 'reply_markup': get_main_menu(dipendente)}
+        return _insdir_mostra_selezione_data(dipendente, telegram_chat_id, cli)
+
+    if callback_data == 'insdir_back_data':
+        st = _TELEGRAM_STATE.get(telegram_chat_id, {})
+        cli = Cliente.objects.filter(pk=st.get('cliente_id')).first() if st.get('cliente_id') else None
+        if not cli:
+            return _inizia_inserimento_diretto(dipendente, telegram_chat_id, page=0)
+        return _insdir_mostra_selezione_data(dipendente, telegram_chat_id, cli)
+
+    if callback_data == 'insdir_data_custom':
+        st = _TELEGRAM_STATE.get(telegram_chat_id, {})
+        st['action'] = 'inserimento_diretto'
+        st['step'] = 'data'
+        _TELEGRAM_STATE[telegram_chat_id] = st
+        return {
+            'text': (
+                f"🗓️ *Inserimento Data Manuale*\n\n"
+                f"🏢 Cliente: *{st.get('cliente_nome', 'Cliente')}*\n\n"
+                f"Scrivi ora la data del turno qui in chat (es. `01/12` oppure `01/12/2026` o `ieri`):"
+            ),
+            'reply_markup': {
+                'inline_keyboard': [
+                    [{'text': '⬅ Torna ai giorni rapidi', 'callback_data': 'insdir_back_data'}],
+                    [{'text': '❌ Annulla', 'callback_data': 'menu_start'}],
+                ]
+            },
+            'parse_mode': 'Markdown',
+        }
+
+    if callback_data.startswith('insdir_data_'):
+        data_val = callback_data.replace('insdir_data_', '')
+        st = _TELEGRAM_STATE.get(telegram_chat_id, {})
+        st['data'] = data_val
+        return _insdir_mostra_selezione_ore(dipendente, telegram_chat_id, st)
+
+    if callback_data.startswith('insdir_ore_'):
+        parts = callback_data.replace('insdir_ore_', '').split('_')
+        st = _TELEGRAM_STATE.get(telegram_chat_id, {})
+        if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+            from .utils_ore import parse_ore_input
+            ore_dec = parse_ore_input(f"{int(parts[0])}:{int(parts[1]):02d}")
+            if ore_dec and ore_dec > 0:
+                return _insdir_salva_ore(dipendente, telegram_chat_id, st, ore_dec)
+        return _insdir_mostra_selezione_ore(dipendente, telegram_chat_id, st)
     
     # Turni da compilare
     # Calendario - Oggi
