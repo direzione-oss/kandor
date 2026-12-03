@@ -1588,7 +1588,7 @@ def get_turni_oggi_keyboard(dipendente):
             from .security_service import get_dipendente_inserimento_diretto_url
             _base_url = getattr(_dj_settings, 'PUBLIC_BASE_URL', 'https://kandor.187.126.30.207.sslip.io').rstrip('/')
             _direct_url = get_dipendente_inserimento_diretto_url(dipendente, base_url=_base_url)
-            keyboard.append([{'text': '➕ Inserimento Diretto', 'web_app': {'url': _direct_url}}])
+            keyboard.append([{'text': '➕ Inserimento Diretto', 'url': _direct_url}])
         keyboard.append([{'text': '↩ Menu Principale', 'callback_data': 'menu_start'}])
         return {'inline_keyboard': keyboard}
     except Exception as e:

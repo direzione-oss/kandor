@@ -3545,13 +3545,13 @@ class InserimentoDirettoJollySostitutiTestCase(TestCase):
     def test_pulsante_inserimento_diretto_solo_per_jolly_e_sostituti(self):
         from core.utils_kandor_chat import get_turni_oggi_keyboard
 
-        # Jolly vede il pulsante Inserimento Diretto con web_app URL
+        # Jolly vede il pulsante Inserimento Diretto con url standard (evita blocco Mini App Telegram)
         kb_jolly = get_turni_oggi_keyboard(self.jolly)['inline_keyboard']
         flat_jolly = [btn for row in kb_jolly for btn in row]
         direct_jolly = [b for b in flat_jolly if 'Inserimento Diretto' in b.get('text', '')]
         self.assertEqual(len(direct_jolly), 1)
-        self.assertIn('web_app', direct_jolly[0])
-        self.assertIn('/app/inserimento-diretto/?token=', direct_jolly[0]['web_app']['url'])
+        self.assertIn('url', direct_jolly[0])
+        self.assertIn('/app/inserimento-diretto/?token=', direct_jolly[0]['url'])
 
         # Sostituto vede il pulsante Inserimento Diretto
         kb_sost = get_turni_oggi_keyboard(self.sostituto)['inline_keyboard']

@@ -5,15 +5,6 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <meta name="theme-color" content="#0F172A">
     <title>Inserimento Diretto Ore — Kandor</title>
-    <script src="https://telegram.org/js/telegram-web-app.js"></script>
-    <script>
-        try {
-            if (window.Telegram && window.Telegram.WebApp) {
-                window.Telegram.WebApp.ready();
-                window.Telegram.WebApp.expand();
-            }
-        } catch(e) {}
-    </script>
     <style>
         :root {
             --navy: #0F172A;
@@ -934,13 +925,7 @@
         }
 
         function chiudiMiniApp() {
-            try {
-                if (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData) {
-                    window.Telegram.WebApp.close();
-                    return;
-                }
-            } catch(e) {}
-            window.location.href = '{{ app_url|escapejs }}';
+            window.location.href = 'https://t.me/kandor_gestionale_bot';
         }
     </script>
 </body>
