@@ -2959,6 +2959,193 @@ class TestFestivitaESospensioniCliente(TestCase):
         self.assertFalse(assign1.is_sospeso)
         self.assertFalse(assign2.is_sospeso)
 
+    def test_giorno_festivo_senza_ore_non_genera_ore_mancanti(self):
+        """Nei giorni festivi ufficiali (es. 8 Dicembre) l'azienda è chiusa: nessuna anomalia ORE_MANCANTI."""
+        from core.ai_engine import analizza_anomalie_ore
+
+        data_festiva = date(2026, 12, 8)  # Immacolata Concezione (nel passato rispetto a today=2026-12-11)
+        turno = Turno.objects.create(data=data_festiva, squadra=self.squadra)
+        AssegnazioneTurno.objects.create(
+            turno=turno,
+            cliente=self.cliente,
+            orario_inizio_previsto=time(8, 0),
+            orario_fine_previsto=time(12, 0),
+            ore_previste_contratto=Decimal('4.0'),
+        )
+
+        res = analizza_anomalie_ore(data_inizio=data_festiva, data_fine=data_festiva)
+        ore_mancanti = [a for a in res['anomalie'] if a['tipo'] == 'ORE_MANCANTI']
+        self.assertEqual(len(ore_mancanti), 0)
+
+    def test_api_auto_valida_esclude_festivi_su_forza_dipendente_e_batch(self):
+        """
+        Verifica che /api/ia/auto-valida-ore/ (sia forza_tutte_dipendente che timetracking_ids batch)
+        validi i turni feriali ma ESCLUDA sempre quelli nei giorni festivi ufficiali.
+        """
+        from django.contrib.auth.models import User
+
+        admin_u = User.objects.create_superuser('admin_fest_ia', 'admin_fest@kandor.it', 'pass1234')
+        self.client.force_login(admin_u)
+
+        d_feriale = date(2026, 12, 7)
+        d_festivo = date(2026, 12, 8)  # Immacolata Concezione
+
+        t_fer = Turno.objects.create(data=d_feriale, squadra=self.squadra)
+        a_fer = AssegnazioneTurno.objects.create(
+            turno=t_fer,
+            cliente=self.cliente,
+            orario_inizio_previsto=time(8, 0),
+            orario_fine_previsto=time(12, 0),
+            ore_previste_contratto=Decimal('4.0'),
+        )
+        tt_fer = TimeTracking.objects.create(
+            dipendente=self.dipendente,
+            assegnazione=a_fer,
+            ore_dichiarate=Decimal('4.0'),
+            is_validated=False,
+        )
+
+        t_fest = Turno.objects.create(data=d_festivo, squadra=self.squadra)
+        a_fest = AssegnazioneTurno.objects.create(
+            turno=t_fest,
+            cliente=self.cliente,
+            orario_inizio_previsto=time(8, 0),
+            orario_fine_previsto=time(12, 0),
+            ore_previste_contratto=Decimal('4.0'),
+        )
+        tt_fest = TimeTracking.objects.create(
+            dipendente=self.dipendente,
+            assegnazione=a_fest,
+            ore_dichiarate=Decimal('4.0'),
+            is_validated=False,
+        )
+
+        # 1. forza_tutte_dipendente=True: valida solo tt_fer, esclude tt_fest
+        res_forza = self.client.post(
+            '/api/ia/auto-valida-ore/',
+            data=json.dumps({
+                'data_inizio': d_feriale.isoformat(),
+                'data_fine': d_festivo.isoformat(),
+                'dipendente_id': self.dipendente.id,
+                'forza_tutte_dipendente': True,
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(res_forza.status_code, 200)
+        p_forza = res_forza.json()
+        self.assertTrue(p_forza['ok'])
+        self.assertEqual(p_forza['validate_count'], 1)
+        self.assertEqual(p_forza['skipped_festivi_count'], 1)
+
+        tt_fer.refresh_from_db()
+        tt_fest.refresh_from_db()
+        self.assertTrue(tt_fer.is_validated)
+        self.assertFalse(tt_fest.is_validated)
+
+        # 2. timetracking_ids batch: esclude comunque tt_fest
+        tt_fer.is_validated = False
+        tt_fer.save(update_fields=['is_validated'])
+        res_batch = self.client.post(
+            '/api/ia/auto-valida-ore/',
+            data=json.dumps({'timetracking_ids': [tt_fer.id, tt_fest.id]}),
+            content_type='application/json',
+        )
+        self.assertEqual(res_batch.status_code, 200)
+        p_batch = res_batch.json()
+        self.assertEqual(p_batch['validate_count'], 1)
+        self.assertEqual(p_batch['skipped_festivi_count'], 1)
+
+        tt_fer.refresh_from_db()
+        tt_fest.refresh_from_db()
+        self.assertTrue(tt_fer.is_validated)
+        self.assertFalse(tt_fest.is_validated)
+
+    def test_api_singola_festiva_bloccata_conferma_ed_elimina(self):
+        """
+        Validazione singola su giorno festivo richiede conferma esplicita (`conferma_festivo=True`);
+        l'azione `elimina` consente di rimuovere le ore segnalate per errore.
+        """
+        from django.contrib.auth.models import User
+
+        admin_u = User.objects.create_superuser('admin_fest_sing', 'admin_sing@kandor.it', 'pass1234')
+        self.client.force_login(admin_u)
+
+        d_festivo = date(2026, 12, 8)
+        t_fest = Turno.objects.create(data=d_festivo, squadra=self.squadra)
+        a_fest = AssegnazioneTurno.objects.create(
+            turno=t_fest,
+            cliente=self.cliente,
+            orario_inizio_previsto=time(8, 0),
+            orario_fine_previsto=time(12, 0),
+            ore_previste_contratto=Decimal('4.0'),
+        )
+        tt_fest = TimeTracking.objects.create(
+            dipendente=self.dipendente,
+            assegnazione=a_fest,
+            ore_dichiarate=Decimal('4.0'),
+            is_validated=False,
+        )
+
+        # Senza conferma_festivo -> HTTP 400
+        res_blk = self.client.post(
+            '/api/ia/auto-valida-ore/',
+            data=json.dumps({'timetracking_id': tt_fest.id}),
+            content_type='application/json',
+        )
+        self.assertEqual(res_blk.status_code, 400)
+        self.assertTrue(res_blk.json().get('requires_festivo_confirm'))
+        tt_fest.refresh_from_db()
+        self.assertFalse(tt_fest.is_validated)
+
+        # Con conferma_festivo=True -> 200 OK
+        res_ok = self.client.post(
+            '/api/ia/auto-valida-ore/',
+            data=json.dumps({'timetracking_id': tt_fest.id, 'conferma_festivo': True}),
+            content_type='application/json',
+        )
+        self.assertEqual(res_ok.status_code, 200)
+        tt_fest.refresh_from_db()
+        self.assertTrue(tt_fest.is_validated)
+
+        # Azione elimina -> rimuove il record
+        res_del = self.client.post(
+            '/api/ia/auto-valida-ore/',
+            data=json.dumps({'action': 'elimina', 'timetracking_id': tt_fest.id}),
+            content_type='application/json',
+        )
+        self.assertEqual(res_del.status_code, 200)
+        self.assertFalse(TimeTracking.objects.filter(pk=tt_fest.id).exists())
+
+    def test_turno_sospeso_con_ore_registrate_non_autovalidato_e_critico(self):
+        """Se un dipendente segna ore su un turno sospeso per chiusura, IA non auto-valida e segnala CRITICA."""
+        from core.ai_engine import analizza_anomalie_ore
+
+        d_chiuso = date(2026, 12, 9)
+        t_ch = Turno.objects.create(data=d_chiuso, squadra=self.squadra)
+        a_ch = AssegnazioneTurno.objects.create(
+            turno=t_ch,
+            cliente=self.cliente,
+            orario_inizio_previsto=time(8, 0),
+            orario_fine_previsto=time(12, 0),
+            ore_previste_contratto=Decimal('4.0'),
+            is_sospeso=True,
+        )
+        tt_ch = TimeTracking.objects.create(
+            dipendente=self.dipendente,
+            assegnazione=a_ch,
+            ore_dichiarate=Decimal('4.0'),
+            is_validated=False,
+        )
+
+        res = analizza_anomalie_ore(data_inizio=d_chiuso, data_fine=d_chiuso, auto_valida=True)
+        tt_ch.refresh_from_db()
+        self.assertFalse(tt_ch.is_validated)
+        self.assertEqual(res['auto_validati_count'], 0)
+        self.assertEqual(len(res['anomalie']), 1)
+        self.assertEqual(res['anomalie'][0]['severita'], 'CRITICA')
+        self.assertTrue(res['anomalie'][0]['is_sospeso'])
+
+
 
 class DipendenteCanaliComunicazioneFiltriTestCase(TestCase):
     """

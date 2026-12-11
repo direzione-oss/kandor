@@ -217,6 +217,9 @@ def analizza_anomalie_ore(data_inizio=None, data_fine=None, auto_valida=False, d
             # Se il turno è sospeso per festività/chiusura comunicata dal cliente, non è un'anomalia di ore mancanti
             if getattr(assign, 'is_sospeso', False):
                 continue
+            # Nei giorni festivi ufficiali l'azienda è chiusa: non segnalare ore mancanti
+            if is_giorno_festivo(data_turno):
+                continue
             # Se tutti i componenti del turno sono in assenza e il turno è NON_SOSTITUITO, non è un'anomalia di ore mancanti
             if sost_list and all(r.stato == 'NON_SOSTITUITO' for r in sost_list):
                 continue
@@ -328,35 +331,49 @@ def analizza_anomalie_ore(data_inizio=None, data_fine=None, auto_valida=False, d
                     )
                     severita_tt = 'CRITICA'
 
-            # 5. Controllo Festività Nazionale o Locale di Brembate di Sopra
-            # Requisito: evidenziare i turni senza validarli anche se il dipendente ha inserito ore uguali a quelle previste!
+            # 5. Controllo Turno Sospeso (chiusura cantiere) e Festività Ufficiale (azienda chiusa)
+            # Requisito: nei giorni festivi ufficiali o turni sospesi le ore NON vanno avvallate automaticamente
+            is_sospeso_assign = bool(getattr(assign, 'is_sospeso', False))
+            if is_sospeso_assign:
+                motivi_tt.append(
+                    "Turno SOSPESO (chiusura/festività comunicata dal cliente): cantiere chiuso, le ore NON devono essere avvallate automaticamente."
+                )
+                severita_tt = 'CRITICA'
+
             festivo_info = get_festivita(data_turno)
             if festivo_info:
                 motivi_tt.append(
-                    f"Turno in giorno festivo ({festivo_info['nome']}): richiede verifica e convalida manuale dell'Amministrazione."
+                    f"Giorno Festivo ufficiale ({festivo_info['nome']}): l'azienda è chiusa — le ore segnalate NON devono essere avvallate automaticamente."
                 )
                 if severita_tt == 'INFO':
                     severita_tt = 'ATTENZIONE'
 
             if motivi_tt:
                 assign_has_anomaly = True
-                badge_map = {
-                    'CRITICA': '🔴 Anomalia Critica',
-                    'ATTENZIONE': f"🎉 Festivo ({festivo_info['nome']})" if (festivo_info and abs(diff) < 0.5) else '🟠 Da Verificare',
-                    'INFO': '🔵 Nota IA',
-                }
-                az_cons = (
-                    "Controlla le note del dipendente o rettifica dal Report Cedolini Paghe."
-                    if severita_tt == 'CRITICA'
-                    else ("Verifica maggiorazione festiva e convalida manualmente." if festivo_info else "Verifica scostamento prima della validazione.")
-                )
+                if severita_tt == 'CRITICA':
+                    badge_val = '🔴 Turno Sospeso / Chiuso' if is_sospeso_assign else '🔴 Anomalia Critica'
+                elif severita_tt == 'ATTENZIONE':
+                    badge_val = f"🎉 Festivo — Azienda Chiusa ({festivo_info['nome']})" if festivo_info else '🟠 Da Verificare'
+                else:
+                    badge_val = '🔵 Nota IA'
+
+                if is_sospeso_assign or festivo_info:
+                    az_cons = (
+                        "Azienda chiusa per festività ufficiale: NON avvallare "
+                        "(usa 'Rimuovi Ore' se inserite per errore, oppure conferma manualmente solo se straordinario autorizzato)."
+                    )
+                elif severita_tt == 'CRITICA':
+                    az_cons = "Controlla le note del dipendente o rettifica dal Report Cedolini Paghe."
+                else:
+                    az_cons = "Verifica scostamento prima della validazione."
+
                 dip_lbl = f"{dip.cognome} {dip.nome}" if dip else 'N/D'
                 cli_lbl = assign.cliente.ragione_sociale if assign.cliente else 'N/D'
                 anomalie.append({
                     'tipo': 'SCOSTAMENTO_ORE',
                     'severita': severita_tt,
                     'gravita': 'ALTA' if severita_tt == 'CRITICA' else 'MEDIA',
-                    'badge': badge_map.get(severita_tt, '🟠 Da Verificare'),
+                    'badge': badge_val,
                     'data': data_turno,
                     'cliente': cli_lbl,
                     'cliente_nome': cli_lbl,
@@ -369,6 +386,9 @@ def analizza_anomalie_ore(data_inizio=None, data_fine=None, auto_valida=False, d
                     'ore_dichiarate': ore_dich,
                     'scostamento': diff,
                     'is_validated': tt.is_validated,
+                    'is_festivo': bool(festivo_info),
+                    'festivo_nome': festivo_info['nome'] if festivo_info else '',
+                    'is_sospeso': is_sospeso_assign,
                     'note_dipendente': tt.note or '',
                     'motivo': " ".join(motivi_tt),
                     'motivi': motivi_tt,
@@ -376,7 +396,7 @@ def analizza_anomalie_ore(data_inizio=None, data_fine=None, auto_valida=False, d
                     'suggerimento': az_cons,
                 })
             else:
-                if not tt.is_validated and ore_dich > 0:
+                if not tt.is_validated and ore_dich > 0 and not festivo_info and not is_sospeso_assign:
                     timetracks_auto_validabili_ids.append(tt.id)
                     dip_lbl = f"{dip.cognome} {dip.nome}" if dip else 'N/D'
                     cli_lbl = assign.cliente.ragione_sociale if assign.cliente else 'N/D'

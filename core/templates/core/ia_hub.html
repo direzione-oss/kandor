@@ -468,7 +468,7 @@
                     <div>
                         <div class="panel-title">🕵️‍♂️ AI Revisore Ore & Pre-Cedolino ({{ data_inizio }} → {{ data_fine }})</div>
                         <div class="panel-subtitle">
-                            Confronta automaticamente ore dichiarate vs contratto, timbrature GPS (ProximityLog), doppi inserimenti e tetti Part-Time.
+                            Confronta automaticamente ore dichiarate vs contratto, timbrature GPS (ProximityLog), doppi inserimenti, tetti Part-Time e giorni festivi ufficiali (azienda chiusa).
                         </div>
                     </div>
                     <div style="display:flex; gap:8px; flex-wrap:wrap;">
@@ -559,6 +559,11 @@
                                 {% else %}
                                 <span class="badge badge-amber">⚠️ MEDIA</span>
                                 {% endif %}
+                                {% if item.is_festivo or item.is_sospeso %}
+                                <div style="margin-top:4px;">
+                                    <span class="badge {% if item.is_sospeso %}badge-red{% else %}badge-amber{% endif %}" style="font-size:10.5px;">{{ item.badge }}</span>
+                                </div>
+                                {% endif %}
                             </td>
                             <td><strong>{{ item.data|date:"d/m/Y" }}</strong></td>
                             <td><strong>{{ item.dipendente_nome }}</strong></td>
@@ -586,6 +591,14 @@
                                 <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
                                     {% if item.timetracking_id %}
                                     <input type="number" step="0.5" min="0.5" id="inp-anom-tt-{{ item.timetracking_id }}" value="{% if item.ore_dichiarate > 0 %}{{ item.ore_dichiarate|stringformat:'g' }}{% else %}{{ item.ore_previste|stringformat:'g' }}{% endif %}" style="width:62px; padding:4px 6px; border:1px solid #CBD5E1; border-radius:6px; font-weight:700;" title="Ore da confermare per {{ item.dipendente_nome }}">
+                                    {% if item.is_festivo or item.is_sospeso %}
+                                    <button type="button" class="btn btn-rose" style="padding:5px 10px; font-size:11.5px; background:#DC2626; color:#FFF;" onclick="rimuoviRigaFestivaIa({{ item.timetracking_id }}, '{{ item.dipendente_nome|escapejs }} — {{ item.data|date:"d/m/Y" }}')">
+                                        🗑️ Rimuovi Ore (Festa)
+                                    </button>
+                                    <button type="button" class="btn btn-amber" style="padding:5px 10px; font-size:11.5px; background:#D97706; color:#FFF;" onclick="validaSingolaRigaIa({{ item.timetracking_id }}, null, document.getElementById('inp-anom-tt-{{ item.timetracking_id }}').value, null, true)">
+                                        ⚠️ Avvalla comunque
+                                    </button>
+                                    {% else %}
                                     <button type="button" class="btn btn-emerald" style="padding:5px 10px; font-size:11.5px;" onclick="validaSingolaRigaIa({{ item.timetracking_id }}, null, document.getElementById('inp-anom-tt-{{ item.timetracking_id }}').value)">
                                         ✅ Salva &amp; Valida
                                     </button>
@@ -593,6 +606,7 @@
                                     <button type="button" class="btn btn-primary" style="padding:5px 9px; font-size:11px;" onclick="validaSingolaRigaIa({{ item.timetracking_id }}, null, '{{ item.ore_previste|stringformat:'g' }}')">
                                         🎯 Allinea a {{ item.ore_previste }}h
                                     </button>
+                                    {% endif %}
                                     {% endif %}
                                     {% elif item.assegnazione_id %}
                                     <input type="number" step="0.5" min="0.5" id="inp-anom-as-{{ item.assegnazione_id }}" value="{{ item.ore_previste|stringformat:'g' }}" style="width:62px; padding:4px 6px; border:1px solid #CBD5E1; border-radius:6px; font-weight:700;">
@@ -967,7 +981,12 @@
             }
         }
 
-        async function validaSingolaRigaIa(ttId, assignId, oreVal, dipId) {
+        async function validaSingolaRigaIa(ttId, assignId, oreVal, dipId, isFestivo) {
+            if (isFestivo) {
+                if (!confirm('⚠️ Questa data è un giorno festivo ufficiale / cantiere chiuso. Vuoi avvallare comunque le ore?')) {
+                    return;
+                }
+            }
             let ore = oreVal;
             if (!ore && ttId) {
                 const inp = document.getElementById('inp-tt-' + ttId);
@@ -978,6 +997,7 @@
             if (assignId) payload.assegnazione_id = assignId;
             if (ore) payload.ore_dichiarate = ore;
             if (dipId) payload.dipendente_id = dipId;
+            if (isFestivo) payload.conferma_festivo = true;
 
             const res = await fetch('/api/ia/auto-valida-ore/', {
                 method: 'POST',
@@ -990,6 +1010,24 @@
                 setTimeout(() => window.location.reload(), 700);
             } else {
                 alert(data.error || 'Errore durante la validazione della riga.');
+            }
+        }
+
+        async function rimuoviRigaFestivaIa(ttId, label) {
+            if (!confirm('Vuoi rimuovere le ore segnalate per errore in giorno festivo/chiuso (' + label + ')?')) {
+                return;
+            }
+            const res = await fetch('/api/ia/auto-valida-ore/', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({ action: 'elimina', timetracking_id: ttId })
+            });
+            const data = await res.json();
+            if (data.ok) {
+                showIaToast(data.message);
+                setTimeout(() => window.location.reload(), 700);
+            } else {
+                alert(data.error || 'Errore durante la rimozione delle ore.');
             }
         }
 
