@@ -205,9 +205,13 @@ def calcola_dataset_paghe(str_inizio='', str_fine='', dipendente_id='', build_ca
         inizio_eff = max(assenza.data_inizio, data_inizio)
         fine_eff = min(assenza.data_fine, data_fine)
 
+        ass_label = assenza.tipo
+        if assenza.ore_permesso and assenza.ore_permesso > 0:
+            ass_label = f"{assenza.tipo} ({format_ore_hhmm(assenza.ore_permesso)})"
+
         curr_d = inizio_eff
         while curr_d <= fine_eff:
-            report_data[d_id]['assenze_per_giorno'].setdefault(curr_d, []).append(assenza.tipo)
+            report_data[d_id]['assenze_per_giorno'].setdefault(curr_d, []).append(ass_label)
             curr_d += timedelta(days=1)
 
         giorni = (fine_eff - inizio_eff).days + 1
@@ -296,7 +300,12 @@ def calcola_dataset_paghe(str_inizio='', str_fine='', dipendente_id='', build_ca
             + item['assenze_dict']['ALTRO']
         )
 
-        clienti_raw = ", ".join([f"{n} ({round(o, 1)}h)" for n, o in sorted(item['clienti_dict'].items())])
+        item['ore_permesso_totali'] = round(item['ore_permesso_totali'], 2)
+        item['ore_permesso_hhmm'] = format_ore_hhmm(item['ore_permesso_totali'], include_zero=False) if item['ore_permesso_totali'] > 0 else ''
+        item['ore_lavorate_hhmm'] = format_ore_hhmm(item['ore_lavorate'], include_zero=True)
+        item['ore_validate_hhmm'] = format_ore_hhmm(item['ore_validate'], include_zero=True)
+
+        clienti_raw = ", ".join([f"{n} ({format_ore_hhmm(o)})" for n, o in sorted(item['clienti_dict'].items())])
         item['clienti_raw'] = clienti_raw
         item['clienti_str'] = clienti_raw or "Nessun cantiere"
 
@@ -329,8 +338,9 @@ def calcola_dataset_paghe(str_inizio='', str_fine='', dipendente_id='', build_ca
                 row[wd] = {
                     'date': curr_d.isoformat(),
                     'day': curr_d.day,
-                    'ore': round(ore_g, 1) if ore_g > 0 else None,
-                    'ore_val': round(ore_val_g, 1) if ore_val_g > 0 else None,
+                    'ore': round(ore_g, 2) if ore_g > 0 else None,
+                    'ore_hhmm': format_ore_hhmm(ore_g, include_zero=False) if ore_g > 0 else None,
+                    'ore_val': round(ore_val_g, 2) if ore_val_g > 0 else None,
                     'is_validated': (ore_g > 0 and ore_val_g >= ore_g),
                     'has_pending': (ore_g > 0 and ore_val_g < ore_g),
                     'assenze': assenze_g,
@@ -916,7 +926,9 @@ def genera_pdf_calendario_dipendente(item, data_inizio, data_fine):
 
     assenze_summary = []
     if ferie: assenze_summary.append(f"Ferie: {ferie}gg")
-    if perm: assenze_summary.append(f"Permessi: {perm}gg")
+    if perm:
+        perm_hhmm = item.get('ore_permesso_hhmm') or ''
+        assenze_summary.append(f"Permessi: {perm}gg ({perm_hhmm})" if perm_hhmm else f"Permessi: {perm}gg")
     if mal: assenze_summary.append(f"Malattia: {mal}gg")
     if altri_104: assenze_summary.append(f"104/Altri: {altri_104}gg")
     assenze_txt = " • ".join(assenze_summary) if assenze_summary else "Nessuna assenza"
@@ -995,15 +1007,16 @@ def genera_pdf_calendario_dipendente(item, data_inizio, data_fine):
 
         mid_parts = []
         if ore > 0:
+            ore_str_pdf = format_ore_hhmm(ore)
             if ore_val_g >= ore:
-                mid_parts.append(f"<font color='#059669'><b>{round(ore, 1)} h</b></font>")
+                mid_parts.append(f"<font color='#059669'><b>{ore_str_pdf}</b></font>")
                 mid_parts.append("<font size=6 color='#059669'>[Validato]</font>")
             else:
-                mid_parts.append(f"<font color='#DC2626'><b>{round(ore, 1)} h</b></font>")
+                mid_parts.append(f"<font color='#DC2626'><b>{ore_str_pdf}</b></font>")
                 mid_parts.append("<font size=6 color='#DC2626'>[In attesa]</font>")
 
         if assenze:
-            mid_parts.append(f"<font size=7 color='#2563EB'><b>{'+'.join(assenze)}</b></font>")
+            mid_parts.append(f"<font size=7 color='#2563EB'><b>{' + '.join(assenze)}</b></font>")
 
         if mid_parts:
             flowables.append(Spacer(1, 1))

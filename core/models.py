@@ -996,13 +996,14 @@ class Assenza(models.Model):
             t_end = datetime.datetime.combine(d, self.ora_fine)
             if t_end > t_start:
                 diff = (t_end - t_start).total_seconds() / 3600.0
-                return round(diff, 1)
+                return round(diff, 2)
         return None
 
     def get_orario_display(self):
         """Restituisce la stringa formattata dell'orario o dell'intera giornata."""
         if self.ora_inizio and self.ora_fine:
-            durata = f" ({self.ore_permesso}h)" if self.ore_permesso else ""
+            from .utils_ore import format_ore_hhmm
+            durata = f" ({format_ore_hhmm(self.ore_permesso)})" if self.ore_permesso else ""
             return f"{self.ora_inizio.strftime('%H:%M')} - {self.ora_fine.strftime('%H:%M')}{durata}"
         return "Intera Giornata"
     get_orario_display.short_description = "Orario / Durata"
