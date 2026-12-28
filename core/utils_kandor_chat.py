@@ -2567,7 +2567,7 @@ def handle_telegram_message(telegram_chat_id, text, sender_name="Utente"):
     if clean_text in ('/104', '104'):
         if getattr(dipendente, 'usufruisce_104', False):
             _TELEGRAM_STATE[telegram_chat_id] = {'action': 'attesa_dati_104'}
-            return {'text': 'Scrivi la data o il periodo per la Legge 104 (es: 15/10/2026, oppure 15/10/2026 - 18/10/2026):'}
+            return {'text': 'Scrivi la data per la Legge 104.\n• Giornata intera: es. 15/10/2026 oppure 15/10/2026 - 18/10/2026\n• Ad ore: es. 24/12/2026 13:15 - 17:15'}
         else:
             return {'text': 'La tua scheda dipendente non prevede la Legge 104.', 'reply_markup': get_main_menu(dipendente)}
 
@@ -2801,14 +2801,16 @@ def handle_telegram_message(telegram_chat_id, text, sender_name="Utente"):
                 
             return _gestisci_assenza_con_sostituzione(dipendente, tipo, f"Registrata {tipo}", "", data_inizio=data_inizio, data_fine=data_fine)
             
-        # Attesa date 104
+        # Attesa date (e opzionalmente orari) 104
         if action == 'attesa_dati_104':
             del _TELEGRAM_STATE[telegram_chat_id]
             pattern = r'(\d{1,2})[/-](\d{1,2})(?:[/-](\d{2,4}))?'
+            time_pattern = r'(\d{1,2}):(\d{2})'
             matches = re.findall(pattern, text)
+            t_matches = re.findall(time_pattern, text)
             
             if not matches:
-                return "Formato non riconosciuto. Riprova (es. 15/10/2026 oppure 15/10/2026 - 18/10/2026)."
+                return "Formato non riconosciuto. Riprova (es. 15/10/2026, 15/10/2026 - 18/10/2026, oppure ad ore: 24/12/2026 13:15 - 17:15)."
             
             today = timezone.now().date()
             dates = []
@@ -2825,8 +2827,23 @@ def handle_telegram_message(telegram_chat_id, text, sender_name="Utente"):
             data_fine = dates[-1]
             if data_fine < data_inizio:
                 data_inizio, data_fine = data_fine, data_inizio
+
+            ora_inizio_104 = None
+            ora_fine_104 = None
+            if len(t_matches) >= 2:
+                try:
+                    ora_inizio_104 = time(int(t_matches[0][0]), int(t_matches[0][1]))
+                    ora_fine_104 = time(int(t_matches[1][0]), int(t_matches[1][1]))
+                except ValueError:
+                    return "Orari non validi. Usa il formato HH:MM - HH:MM (es. 13:15 - 17:15)."
+                if ora_fine_104 <= ora_inizio_104:
+                    return "L'ora di fine deve essere successiva all'ora di inizio."
                 
-            return _gestisci_assenza_con_sostituzione(dipendente, '104', "Registrata assenza Legge 104", "", data_inizio=data_inizio, data_fine=data_fine)
+            return _gestisci_assenza_con_sostituzione(
+                dipendente, '104', "Registrata assenza Legge 104", "",
+                data_inizio=data_inizio, data_fine=data_fine,
+                ora_inizio=ora_inizio_104, ora_fine=ora_fine_104
+            )
 
         # Attesa dati permesso
         if action == 'attesa_dati_permesso':
@@ -3742,7 +3759,7 @@ def handle_telegram_callback(telegram_chat_id, callback_data, sender_name="Utent
     if callback_data == 'menu_104':
         if getattr(dipendente, 'usufruisce_104', False):
             _TELEGRAM_STATE[telegram_chat_id] = {'action': 'attesa_dati_104'}
-            return {'text': 'Scrivi la data o il periodo per la Legge 104 (es: 15/10/2026, oppure 15/10/2026 - 18/10/2026):'}
+            return {'text': 'Scrivi la data per la Legge 104.\n• Giornata intera: es. 15/10/2026 oppure 15/10/2026 - 18/10/2026\n• Ad ore: es. 24/12/2026 13:15 - 17:15'}
         else:
             return {'text': 'La tua scheda dipendente non prevede la Legge 104.', 'reply_markup': get_main_menu(dipendente)}
     
