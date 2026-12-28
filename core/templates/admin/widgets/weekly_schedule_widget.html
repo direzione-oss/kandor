@@ -662,6 +662,7 @@ document.addEventListener('DOMContentLoaded',function(){
 
   var editInizioEl = document.getElementById('edit-inizio');
   var editFineEl = document.getElementById('edit-fine');
+  var editOreInputEl = document.getElementById('edit-ore-input');
   function _onTimesChange() {
     if (!editInizioEl || !editFineEl) return;
     var t1 = editInizioEl.value;
@@ -669,7 +670,7 @@ document.addEventListener('DOMContentLoaded',function(){
     if (t1 && t2) {
       var calc = _calcHoursFromTimes(t1, t2);
       if (calc > 0) {
-        var txt = (calc % 1 === 0) ? calc.toFixed(0) + 'h' : calc.toFixed(1) + 'h';
+        var txt = formatHHMM(calc);
         var el = document.getElementById('edit-ore-previste-text');
         if (el) el.textContent = txt;
       }
@@ -677,6 +678,15 @@ document.addEventListener('DOMContentLoaded',function(){
   }
   if (editInizioEl) editInizioEl.addEventListener('change', _onTimesChange);
   if (editFineEl) editFineEl.addEventListener('change', _onTimesChange);
+  if (editOreInputEl) {
+    editOreInputEl.addEventListener('input', function() {
+      var val = editOreInputEl.value;
+      document.querySelectorAll('#edit-componenti-list .comp-ore-input').forEach(function(inp) {
+        inp.value = val;
+        inp.dataset.userEdited = '0';
+      });
+    });
+  }
 });
 
 function deleteTurno(assignId,e){
@@ -1032,9 +1042,18 @@ try {
         oreInp.placeholder = '1:34';
         oreInp.className = 'comp-ore-input';
         oreInp.dataset.dipId = c.id;
+        oreInp.dataset.userEdited = '0';
         oreInp.value = formatHHMM(c.ore_dichiarate_hhmm || c.ore_dichiarate || defaultCompOre);
         oreInp.title = 'Ore individuali per ' + c.nome + ' (es. 1:34)';
         oreInp.style.cssText = 'width:56px;padding:1px 4px;font-size:11px;font-weight:700;border-radius:6px;border:1px solid ' + (c.is_validated ? '#10b981' : '#cbd5e1') + ';background:#fff;text-align:center;';
+        oreInp.addEventListener('input', function() {
+          oreInp.dataset.userEdited = '1';
+          var allCompInps = document.querySelectorAll('#edit-componenti-list .comp-ore-input');
+          if (allCompInps.length === 1) {
+            var globalInp = document.getElementById('edit-ore-input');
+            if (globalInp) globalInp.value = oreInp.value;
+          }
+        });
         oreWrap.appendChild(oreInp);
 
         var oreSpan = document.createElement('span');
@@ -1140,17 +1159,21 @@ function submitOreManual(validate){
   var decOre = parseHHMM(oreValRaw);
   if(isNaN(decOre)||decOre<=0){alert('Inserisci un valore di ore valido (es. 1:34 o 8:00)');return;}
   var noteVal=(document.getElementById('edit-ore-note-input') ? document.getElementById('edit-ore-note-input').value : '').trim();
+  var oraInizioVal = document.getElementById('edit-inizio') ? document.getElementById('edit-inizio').value : '';
+  var oraFineVal = document.getElementById('edit-fine') ? document.getElementById('edit-fine').value : '';
   var collected=_collectEsclusiAndSostituti();
   var orePerDip={};
   document.querySelectorAll('#edit-componenti-list .comp-ore-input').forEach(function(inp){
-    var vRaw = inp.value;
-    var vDec = parseHHMM(vRaw);
-    if(inp.dataset.dipId && !isNaN(vDec) && vDec > 0){
-      orePerDip[String(inp.dataset.dipId)] = vRaw;
+    if(inp.dataset.userEdited === '1'){
+      var vRaw = inp.value;
+      var vDec = parseHHMM(vRaw);
+      if(inp.dataset.dipId && !isNaN(vDec) && vDec > 0){
+        orePerDip[String(inp.dataset.dipId)] = vRaw;
+      }
     }
   });
   fetch('/api/validate-ore/'+_editId+'/',{method:'POST',headers:{'Content-Type':'application/json','X-CSRFToken':'{{ csrf_token }}'},
-    body:JSON.stringify({ore:oreValRaw,ore_per_dipendente:orePerDip,note:noteVal,validate:validate,dipendenti_esclusi:collected.esclusi,sostituzioni_esclusi:collected.sostituzioni_esclusi})
+    body:JSON.stringify({ore:oreValRaw,ore_per_dipendente:orePerDip,note:noteVal,validate:validate,ora_inizio:oraInizioVal,ora_fine:oraFineVal,dipendenti_esclusi:collected.esclusi,sostituzioni_esclusi:collected.sostituzioni_esclusi})
   }).then(function(r){return r.json()}).then(function(d){
     if(d.status==='ok'){closeEditTurno(true);location.reload()}else{alert('Errore: '+(d.error||'impossibile salvare'))}
   }).catch(function(){alert('Errore di connessione')})

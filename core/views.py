@@ -927,6 +927,30 @@ def validate_ore_ajax(request, assign_id):
         note_param = (data.get('note') or '').strip() if 'note' in data else None
         validate_flag = data.get('validate', False) or (action == 'validate')
 
+        # Se l'utente ha modificato ora_inizio / ora_fine nel modal prima di cliccare "Salva e valida ore", salva anche gli orari del turno
+        ora_inizio_param = (data.get('ora_inizio') or '').strip()
+        ora_fine_param = (data.get('ora_fine') or '').strip()
+        if ora_inizio_param or ora_fine_param:
+            from datetime import time as dt_time
+            orari_changed = False
+            try:
+                if ora_inizio_param and ':' in ora_inizio_param:
+                    h_i, m_i = map(int, ora_inizio_param.split(':')[:2])
+                    t_i = dt_time(h_i, m_i)
+                    if assign.orario_inizio_previsto != t_i:
+                        assign.orario_inizio_previsto = t_i
+                        orari_changed = True
+                if ora_fine_param and ':' in ora_fine_param:
+                    h_f, m_f = map(int, ora_fine_param.split(':')[:2])
+                    t_f = dt_time(h_f, m_f)
+                    if assign.orario_fine_previsto != t_f:
+                        assign.orario_fine_previsto = t_f
+                        orari_changed = True
+                if orari_changed:
+                    assign.save(update_fields=['orario_inizio_previsto', 'orario_fine_previsto'])
+            except (ValueError, TypeError):
+                pass
+
         if 'dipendenti_esclusi' in data or 'sostituzioni_esclusi' in data:
             from .services import gestisci_sostituzioni_turno_admin
             esclusi_input = data.get('dipendenti_esclusi')
