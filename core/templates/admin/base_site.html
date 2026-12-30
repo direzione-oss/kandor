@@ -22,6 +22,11 @@
 {% include "admin/includes/daily_quote_bar.html" %}
 {% endblock %}
 
+{% block messages %}
+{% include "admin/includes/seasonal_banner.html" %}
+{{ block.super }}
+{% endblock %}
+
 {% block footer %}
 {{ block.super }}
 {% include "admin/includes/sostituti_modal.html" %}

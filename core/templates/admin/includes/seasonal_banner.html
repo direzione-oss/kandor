@@ -1,0 +1,904 @@
+{# Banner Stagionale Animato Chiudibile (stile Google Doodle / Frost Glass) #}
+{# Supporta: natale, capodanno, inverno, pasqua, primavera, estate, ferragosto, autunno, halloween #}
+{# Anteprima forzata su qualsiasi pagina: ?banner_preview=inverno (o natale, capodanno, pasqua, ...) #}
+<style>
+    #kandor-seasonal-banner-wrap {
+        display: none;
+        width: 100%;
+        box-sizing: border-box;
+        padding: 10px 16px 4px 16px;
+        position: relative;
+        z-index: 50;
+    }
+    #kandor-seasonal-banner-wrap.ksb-visible {
+        display: block;
+        animation: ksbSlideIn 0.45s cubic-bezier(0.22, 1, 0.36, 1) both;
+    }
+    #kandor-seasonal-banner-wrap.ksb-hiding {
+        animation: ksbSlideOut 0.32s ease-in forwards;
+        overflow: hidden;
+    }
+    @keyframes ksbSlideIn {
+        from { opacity: 0; transform: translateY(-10px) scale(0.99); }
+        to   { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    @keyframes ksbSlideOut {
+        from { opacity: 1; max-height: 160px; margin-bottom: 0; padding-top: 10px; padding-bottom: 4px; }
+        to   { opacity: 0; max-height: 0; margin-bottom: 0; padding-top: 0; padding-bottom: 0; }
+    }
+
+    .ksb-pill {
+        position: relative;
+        overflow: hidden;
+        max-width: 1480px;
+        margin: 0 auto;
+        min-height: 76px;
+        border-radius: 26px;
+        padding: 12px 54px 12px 22px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        box-sizing: border-box;
+        backdrop-filter: blur(12px) saturate(135%);
+        -webkit-backdrop-filter: blur(12px) saturate(135%);
+        border: 1.5px solid var(--ksb-border, rgba(147, 197, 253, 0.72));
+        background: var(--ksb-bg, linear-gradient(125deg, rgba(219, 239, 255, 0.88) 0%, rgba(186, 224, 255, 0.82) 50%, rgba(224, 242, 254, 0.90) 100%));
+        box-shadow:
+            0 6px 24px var(--ksb-shadow, rgba(59, 130, 246, 0.18)),
+            inset 0 1.5px 0 rgba(255, 255, 255, 0.85),
+            inset 0 -2px 10px var(--ksb-inner, rgba(147, 197, 253, 0.35));
+        color: var(--ksb-text, #0f172a);
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+
+    /* Riflesso frost / vetro stile banner Google */
+    .ksb-pill::before {
+        content: "";
+        position: absolute;
+        inset: 0;
+        border-radius: inherit;
+        background:
+            radial-gradient(circle at 12% 18%, rgba(255,255,255,0.68) 0%, transparent 42%),
+            radial-gradient(circle at 88% 82%, rgba(255,255,255,0.45) 0%, transparent 45%),
+            linear-gradient(180deg, rgba(255,255,255,0.34) 0%, rgba(255,255,255,0) 48%);
+        pointer-events: none;
+        z-index: 1;
+    }
+
+    /* Canvas particelle animate */
+    .ksb-canvas {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        pointer-events: none;
+        z-index: 2;
+    }
+
+    /* Contenuto testuale */
+    .ksb-content {
+        position: relative;
+        z-index: 4;
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        min-width: 0;
+        flex: 1 1 auto;
+    }
+
+    .ksb-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 5px 12px;
+        border-radius: 999px;
+        font-size: 11.5px;
+        font-weight: 800;
+        letter-spacing: 0.03em;
+        text-transform: uppercase;
+        white-space: nowrap;
+        flex-shrink: 0;
+        background: var(--ksb-badge-bg, rgba(255, 255, 255, 0.72));
+        color: var(--ksb-badge-fg, #0369a1);
+        border: 1px solid var(--ksb-badge-border, rgba(56, 189, 248, 0.45));
+        box-shadow: 0 2px 6px rgba(0, 0, 0, 0.06);
+    }
+
+    .ksb-texts {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        min-width: 0;
+    }
+
+    .ksb-title {
+        font-size: 15px;
+        font-weight: 800;
+        line-height: 1.25;
+        color: var(--ksb-title, #0c4a6e);
+        text-shadow: 0 1px 0 var(--ksb-text-glow, rgba(255, 255, 255, 0.7));
+    }
+
+    .ksb-subtitle {
+        font-size: 12.8px;
+        font-weight: 500;
+        line-height: 1.35;
+        color: var(--ksb-sub, #1e3a5f);
+        opacity: 0.92;
+    }
+
+    /* Scenetta illustrata animata (stile Doodle / pixel art) */
+    .ksb-scene {
+        position: relative;
+        z-index: 4;
+        flex-shrink: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        height: 54px;
+        min-width: 150px;
+        pointer-events: none;
+        user-select: none;
+    }
+    .ksb-scene svg {
+        height: 54px;
+        width: auto;
+        overflow: visible;
+        filter: drop-shadow(0 3px 5px rgba(15, 23, 42, 0.16));
+    }
+
+    /* Animazioni SVG riutilizzabili */
+    @keyframes ksbFloat {
+        0%, 100% { transform: translateY(0px); }
+        50%      { transform: translateY(-4px); }
+    }
+    @keyframes ksbSkateLeft {
+        0%, 100% { transform: translateX(0px) translateY(0px); }
+        50%      { transform: translateX(10px) translateY(-1.5px); }
+    }
+    @keyframes ksbSkateRight {
+        0%, 100% { transform: translateX(0px) translateY(0px); }
+        50%      { transform: translateX(-10px) translateY(-1.5px); }
+    }
+    @keyframes ksbPuckSlide {
+        0%, 100% { transform: translateX(-18px); }
+        50%      { transform: translateX(18px); }
+    }
+    @keyframes ksbTwinkle {
+        0%, 100% { opacity: 0.45; transform: scale(0.85); }
+        50%      { opacity: 1; transform: scale(1.18); }
+    }
+    @keyframes ksbWave {
+        0%, 100% { transform: translateX(0px); }
+        50%      { transform: translateX(6px); }
+    }
+    @keyframes ksbSway {
+        0%, 100% { transform: rotate(-4deg); }
+        50%      { transform: rotate(4deg); }
+    }
+    .ksb-anim-float { animation: ksbFloat 3.2s ease-in-out infinite; }
+    .ksb-anim-skate-l { animation: ksbSkateLeft 2.8s ease-in-out infinite; }
+    .ksb-anim-skate-r { animation: ksbSkateRight 2.8s ease-in-out infinite; }
+    .ksb-anim-puck { animation: ksbPuckSlide 2.2s ease-in-out infinite; }
+    .ksb-anim-twinkle { animation: ksbTwinkle 2.1s ease-in-out infinite; transform-box: fill-box; transform-origin: center; }
+    .ksb-anim-wave { animation: ksbWave 3.6s ease-in-out infinite; }
+    .ksb-anim-sway { animation: ksbSway 3.4s ease-in-out infinite; transform-box: fill-box; transform-origin: bottom center; }
+
+    /* Pulsante chiudi (X) */
+    .ksb-close-btn {
+        position: absolute;
+        top: 50%;
+        right: 12px;
+        transform: translateY(-50%);
+        z-index: 6;
+        width: 30px;
+        height: 30px;
+        border-radius: 999px;
+        border: 1px solid var(--ksb-close-border, rgba(15, 23, 42, 0.14));
+        background: var(--ksb-close-bg, rgba(255, 255, 255, 0.65));
+        color: var(--ksb-close-fg, #0f172a);
+        font-size: 16px;
+        font-weight: 700;
+        line-height: 1;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+        transition: background 0.18s ease, transform 0.18s ease, box-shadow 0.18s ease;
+        padding: 0;
+    }
+    .ksb-close-btn:hover {
+        background: var(--ksb-close-hover, rgba(255, 255, 255, 0.95));
+        transform: translateY(-50%) scale(1.08);
+        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.14);
+    }
+
+    /* Barra di anteprima rapida (visibile SOLO con ?banner_preview=...) */
+    .ksb-preview-bar {
+        max-width: 1480px;
+        margin: 6px auto 0 auto;
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 6px;
+        padding: 6px 12px;
+        border-radius: 12px;
+        background: rgba(15, 23, 42, 0.88);
+        color: #f8fafc;
+        font-size: 11.5px;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    .ksb-preview-bar button {
+        border: 1px solid rgba(255, 255, 255, 0.22);
+        background: rgba(255, 255, 255, 0.10);
+        color: #f8fafc;
+        border-radius: 999px;
+        padding: 3px 9px;
+        font-size: 11px;
+        font-weight: 600;
+        cursor: pointer;
+    }
+    .ksb-preview-bar button.active,
+    .ksb-preview-bar button:hover {
+        background: #38bdf8;
+        color: #0f172a;
+        border-color: #38bdf8;
+    }
+
+    /* Responsive mobile (es. App Dipendenti) */
+    @media (max-width: 720px) {
+        #kandor-seasonal-banner-wrap {
+            padding: 8px 10px 2px 10px;
+        }
+        .ksb-pill {
+            border-radius: 18px;
+            padding: 10px 42px 10px 14px;
+            min-height: 64px;
+            gap: 10px;
+        }
+        .ksb-content {
+            flex-direction: column;
+            align-items: flex-start;
+            gap: 4px;
+        }
+        .ksb-title {
+            font-size: 13.5px;
+        }
+        .ksb-subtitle {
+            font-size: 11.8px;
+        }
+        .ksb-scene {
+            display: none;
+        }
+        .ksb-close-btn {
+            top: 10px;
+            right: 10px;
+            transform: none;
+            width: 26px;
+            height: 26px;
+            font-size: 14px;
+        }
+        .ksb-close-btn:hover {
+            transform: scale(1.06);
+        }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+        .ksb-anim-float, .ksb-anim-skate-l, .ksb-anim-skate-r,
+        .ksb-anim-puck, .ksb-anim-twinkle, .ksb-anim-wave, .ksb-anim-sway {
+            animation: none !important;
+        }
+    }
+
+    @media print {
+        #kandor-seasonal-banner-wrap {
+            display: none !important;
+        }
+    }
+</style>
+
+<div id="kandor-seasonal-banner-wrap" role="region" aria-label="Banner stagionale Kandor">
+    <div id="kandor-seasonal-banner" class="ksb-pill">
+        <canvas id="kandor-seasonal-canvas" class="ksb-canvas" aria-hidden="true"></canvas>
+        <div class="ksb-content">
+            <span id="ksb-badge" class="ksb-badge"></span>
+            <div class="ksb-texts">
+                <div id="ksb-title" class="ksb-title"></div>
+                <div id="ksb-subtitle" class="ksb-subtitle"></div>
+            </div>
+        </div>
+        <div id="ksb-scene" class="ksb-scene" aria-hidden="true"></div>
+        <button id="ksb-close-btn" type="button" class="ksb-close-btn" title="Chiudi banner per questo periodo" aria-label="Chiudi banner stagionale">&times;</button>
+    </div>
+    <div id="ksb-preview-bar" class="ksb-preview-bar" style="display:none;"></div>
+</div>
+
+<script>
+(function() {
+    if (window.__kandorSeasonalBannerInit) return;
+    window.__kandorSeasonalBannerInit = true;
+
+    // Calcolo data di Pasqua gregoriana (Meeus/Jones/Butcher)
+    function getEasterDate(year) {
+        var a = year % 19;
+        var b = Math.floor(year / 100);
+        var c = year % 100;
+        var d = Math.floor(b / 4);
+        var e = b % 4;
+        var f = Math.floor((b + 8) / 25);
+        var g = Math.floor((b - f + 1) / 3);
+        var h = (19 * a + b - d - g + 15) % 30;
+        var i = Math.floor(c / 4);
+        var k = c % 4;
+        var l = (32 + 2 * e + 2 * i - h - k) % 7;
+        var m = Math.floor((a + 11 * h + 22 * l) / 451);
+        var month = Math.floor((h + l - 7 * m + 114) / 31); // 3=Mar, 4=Apr
+        var day = ((h + l - 7 * m + 114) % 31) + 1;
+        return new Date(year, month - 1, day);
+    }
+
+    function dayOfYear(d) {
+        var start = new Date(d.getFullYear(), 0, 0);
+        return Math.floor((d - start) / 86400000);
+    }
+
+    // Scenette SVG leggere ispirate ai Google Doodle
+    var SCENES = {
+        inverno:
+            '<svg viewBox="0 0 180 54" xmlns="http://www.w3.org/2000/svg">' +
+            // Crepe sul ghiaccio
+            '<path d="M8 44 L36 39 L52 46 M124 45 L148 38 L172 43" stroke="rgba(255,255,255,0.75)" stroke-width="1.3" fill="none" stroke-linecap="round"/>' +
+            // Porta sinistra
+            '<g transform="translate(12,18)"><rect x="0" y="0" width="10" height="24" rx="2" fill="#dc2626" stroke="#7f1d1d" stroke-width="1.2"/><rect x="2" y="2" width="6" height="20" fill="#e0f2fe" opacity="0.85"/><path d="M2 7 H8 M2 12 H8 M2 17 H8 M5 2 V22" stroke="#94a3b8" stroke-width="0.8"/></g>' +
+            // Porta destra
+            '<g transform="translate(158,18)"><rect x="0" y="0" width="10" height="24" rx="2" fill="#dc2626" stroke="#7f1d1d" stroke-width="1.2"/><rect x="2" y="2" width="6" height="20" fill="#e0f2fe" opacity="0.85"/><path d="M2 7 H8 M2 12 H8 M2 17 H8 M5 2 V22" stroke="#94a3b8" stroke-width="0.8"/></g>' +
+            // Giocatore sinistro (rosso/bianco)
+            '<g class="ksb-anim-skate-l" transform="translate(46,16)">' +
+            '<ellipse cx="8" cy="29" rx="9" ry="2.6" fill="rgba(14,116,144,0.22)"/>' +
+            '<rect x="3" y="12" width="10" height="11" rx="3" fill="#ef4444"/>' +
+            '<rect x="3" y="16" width="10" height="3" fill="#ffffff"/>' +
+            '<circle cx="8" cy="7" r="4.5" fill="#fde68a"/><path d="M3.5 6 C4 2,12 2,12.5 6 Z" fill="#dc2626"/>' +
+            '<path d="M12 17 L22 27 L27 26" stroke="#78350f" stroke-width="2" fill="none" stroke-linecap="round"/>' +
+            '<rect x="4" y="23" width="3" height="5" fill="#1e293b"/><rect x="9" y="23" width="3" height="5" fill="#1e293b"/>' +
+            '</g>' +
+            // Disco da hockey animato
+            '<ellipse class="ksb-anim-puck" cx="90" cy="43" rx="4.5" ry="2" fill="#0f172a"/>' +
+            // Giocatore destro (blu/oro)
+            '<g class="ksb-anim-skate-r" transform="translate(114,16)">' +
+            '<ellipse cx="8" cy="29" rx="9" ry="2.6" fill="rgba(14,116,144,0.22)"/>' +
+            '<rect x="3" y="12" width="10" height="11" rx="3" fill="#0284c7"/>' +
+            '<rect x="3" y="16" width="10" height="3" fill="#e0f2fe"/>' +
+            '<circle cx="8" cy="7" r="4.5" fill="#fed7aa"/><path d="M3.5 6 C4 2,12 2,12.5 6 Z" fill="#0369a1"/>' +
+            '<path d="M4 17 L-6 27 L-11 26" stroke="#78350f" stroke-width="2" fill="none" stroke-linecap="round"/>' +
+            '<rect x="4" y="23" width="3" height="5" fill="#1e293b"/><rect x="9" y="23" width="3" height="5" fill="#1e293b"/>' +
+            '</g>' +
+            '</svg>',
+
+        natale:
+            '<svg viewBox="0 0 180 54" xmlns="http://www.w3.org/2000/svg">' +
+            '<ellipse cx="90" cy="48" rx="68" ry="4" fill="rgba(255,255,255,0.55)"/>' +
+            // Albero di Natale
+            '<g transform="translate(74,4)">' +
+            '<rect x="13" y="37" width="6" height="8" rx="1" fill="#78350f"/>' +
+            '<polygon points="16,4 2,24 30,24" fill="#15803d"/>' +
+            '<polygon points="16,13 0,33 32,33" fill="#166534"/>' +
+            '<polygon points="16,22 -2,40 34,40" fill="#14532d"/>' +
+            '<polygon class="ksb-anim-twinkle" points="16,0 18,5 23,5 19,8 20,13 16,10 12,13 13,8 9,5 14,5" fill="#facc15"/>' +
+            '<circle class="ksb-anim-twinkle" cx="11" cy="21" r="2.2" fill="#ef4444"/>' +
+            '<circle class="ksb-anim-twinkle" cx="21" cy="27" r="2.2" fill="#38bdf8" style="animation-delay:0.5s"/>' +
+            '<circle class="ksb-anim-twinkle" cx="10" cy="34" r="2.2" fill="#facc15" style="animation-delay:1s"/>' +
+            '<circle class="ksb-anim-twinkle" cx="22" cy="36" r="2.2" fill="#f43f5e" style="animation-delay:0.8s"/>' +
+            '</g>' +
+            // Pacchi regalo
+            '<g transform="translate(40,32)"><rect width="16" height="14" rx="2" fill="#dc2626"/><rect x="6.5" width="3" height="14" fill="#fde047"/><rect y="5.5" width="16" height="3" fill="#fde047"/></g>' +
+            '<g transform="translate(122,34)"><rect width="14" height="12" rx="2" fill="#2563eb"/><rect x="5.5" width="3" height="12" fill="#ffffff"/><rect y="4.5" width="14" height="3" fill="#ffffff"/></g>' +
+            // Stelline
+            '<circle class="ksb-anim-twinkle" cx="26" cy="14" r="2.5" fill="#fde047"/>' +
+            '<circle class="ksb-anim-twinkle" cx="152" cy="16" r="2.5" fill="#fde047" style="animation-delay:0.7s"/>' +
+            '</svg>',
+
+        capodanno:
+            '<svg viewBox="0 0 180 54" xmlns="http://www.w3.org/2000/svg">' +
+            // Fuoco d'artificio sinistra
+            '<g class="ksb-anim-twinkle" transform="translate(36,22)">' +
+            '<circle r="3" fill="#fde047"/>' +
+            '<path d="M0-14 V-6 M0 6 V14 M-14 0 H-6 M6 0 H14 M-10-10 L-4-4 M4 4 L10 10 M10-10 L4-4 M-4 4 L-10 10" stroke="#fbbf24" stroke-width="2" stroke-linecap="round"/>' +
+            '</g>' +
+            // Calici brindisi al centro
+            '<g class="ksb-anim-float" transform="translate(72,10)">' +
+            '<path d="M8 6 L14 6 L13 22 C13 25 9 25 9 22 Z" fill="#fef08a" stroke="#f59e0b" stroke-width="1.3" transform="rotate(-12 11 22)"/>' +
+            '<line x1="11" y1="25" x2="9" y2="36" stroke="#fde68a" stroke-width="1.6"/><line x1="5" y1="36" x2="13" y2="36" stroke="#fde68a" stroke-width="1.6"/>' +
+            '<path d="M22 6 L28 6 L27 22 C27 25 23 25 23 22 Z" fill="#fef08a" stroke="#f59e0b" stroke-width="1.3" transform="rotate(12 25 22)"/>' +
+            '<line x1="25" y1="25" x2="27" y2="36" stroke="#fde68a" stroke-width="1.6"/><line x1="23" y1="36" x2="31" y2="36" stroke="#fde68a" stroke-width="1.6"/>' +
+            '</g>' +
+            // Fuoco d'artificio destra
+            '<g class="ksb-anim-twinkle" transform="translate(144,24)" style="animation-delay:0.8s">' +
+            '<circle r="3" fill="#38bdf8"/>' +
+            '<path d="M0-13 V-5 M0 5 V13 M-13 0 H-5 M5 0 H13 M-9-9 L-4-4 M4 4 L9 9 M9-9 L4-4 M-4 4 L-9 9" stroke="#f472b6" stroke-width="2" stroke-linecap="round"/>' +
+            '</g>' +
+            '</svg>',
+
+        pasqua:
+            '<svg viewBox="0 0 180 54" xmlns="http://www.w3.org/2000/svg">' +
+            '<ellipse cx="90" cy="48" rx="70" ry="5" fill="rgba(74,222,128,0.45)"/>' +
+            // Uovo 1
+            '<g class="ksb-anim-float" transform="translate(36,18)"><ellipse cx="10" cy="14" rx="9" ry="12" fill="#f472b6"/><path d="M2 14 Q10 10 18 14 M3 19 Q10 15 17 19" stroke="#fef08a" stroke-width="2" fill="none"/></g>' +
+            // Coniglietto stilizzato
+            '<g class="ksb-anim-float" transform="translate(76,10)" style="animation-delay:0.4s">' +
+            '<ellipse cx="10" cy="10" rx="3.5" ry="9" fill="#ffffff" stroke="#cbd5e1"/><ellipse cx="18" cy="10" rx="3.5" ry="9" fill="#ffffff" stroke="#cbd5e1"/>' +
+            '<ellipse cx="10" cy="10" rx="1.6" ry="6" fill="#fbcfe8"/><ellipse cx="18" cy="10" rx="1.6" ry="6" fill="#fbcfe8"/>' +
+            '<circle cx="14" cy="24" r="10" fill="#ffffff" stroke="#cbd5e1"/>' +
+            '<circle cx="11" cy="23" r="1.4" fill="#1e293b"/><circle cx="17" cy="23" r="1.4" fill="#1e293b"/>' +
+            '<ellipse cx="14" cy="26" rx="2" ry="1.3" fill="#f472b6"/>' +
+            '</g>' +
+            // Uovo 2
+            '<g class="ksb-anim-float" transform="translate(122,18)" style="animation-delay:0.9s"><ellipse cx="10" cy="14" rx="9" ry="12" fill="#38bdf8"/><circle cx="7" cy="11" r="2" fill="#fef08a"/><circle cx="13" cy="16" r="2" fill="#ffffff"/><circle cx="8" cy="19" r="1.8" fill="#f472b6"/></g>' +
+            '</svg>',
+
+        primavera:
+            '<svg viewBox="0 0 180 54" xmlns="http://www.w3.org/2000/svg">' +
+            // Sole morbido
+            '<circle class="ksb-anim-twinkle" cx="34" cy="20" r="11" fill="#fde047"/>' +
+            // Fiori ondeggianti
+            '<g class="ksb-anim-sway" transform="translate(76,18)"><line x1="8" y1="14" x2="8" y2="32" stroke="#16a34a" stroke-width="2.5"/><circle cx="8" cy="6" r="4.5" fill="#f472b6"/><circle cx="14" cy="11" r="4.5" fill="#f472b6"/><circle cx="2" cy="11" r="4.5" fill="#f472b6"/><circle cx="8" cy="16" r="4.5" fill="#f472b6"/><circle cx="8" cy="11" r="3.5" fill="#fde047"/></g>' +
+            '<g class="ksb-anim-sway" transform="translate(106,22)" style="animation-delay:0.6s"><line x1="7" y1="12" x2="7" y2="28" stroke="#15803d" stroke-width="2.2"/><circle cx="7" cy="5" r="3.8" fill="#a78bfa"/><circle cx="12" cy="9" r="3.8" fill="#a78bfa"/><circle cx="2" cy="9" r="3.8" fill="#a78bfa"/><circle cx="7" cy="13" r="3.8" fill="#a78bfa"/><circle cx="7" cy="9" r="3" fill="#fef08a"/></g>' +
+            // Farfalla
+            '<g class="ksb-anim-float" transform="translate(136,12)"><ellipse cx="6" cy="8" rx="6" ry="4.5" fill="#fb7185" transform="rotate(-20 6 8)"/><ellipse cx="16" cy="8" rx="6" ry="4.5" fill="#fb7185" transform="rotate(20 16 8)"/><rect x="10" y="5" width="2" height="10" rx="1" fill="#334155"/></g>' +
+            '</svg>',
+
+        estate:
+            '<svg viewBox="0 0 180 54" xmlns="http://www.w3.org/2000/svg">' +
+            // Sole
+            '<g class="ksb-anim-twinkle" transform="translate(36,20)"><circle r="11" fill="#facc15"/><circle r="15" fill="#fde047" opacity="0.32"/></g>' +
+            // Barchetta sulle onde
+            '<g class="ksb-anim-float" transform="translate(88,12)">' +
+            '<polygon points="16,2 16,22 29,22" fill="#ffffff"/>' +
+            '<polygon points="14,6 14,22 4,22" fill="#fb7185"/>' +
+            '<path d="M2 24 H32 L27 32 H7 Z" fill="#0369a1"/>' +
+            '</g>' +
+            // Onde
+            '<path class="ksb-anim-wave" d="M10 44 Q28 38 46 44 T82 44 T118 44 T154 44 T176 44" stroke="#0284c7" stroke-width="3" fill="none" stroke-linecap="round" opacity="0.75"/>' +
+            '<path class="ksb-anim-wave" d="M16 49 Q34 44 52 49 T88 49 T124 49 T160 49" stroke="#38bdf8" stroke-width="2.2" fill="none" stroke-linecap="round" style="animation-delay:0.5s"/>' +
+            '</svg>',
+
+        ferragosto:
+            '<svg viewBox="0 0 180 54" xmlns="http://www.w3.org/2000/svg">' +
+            // Sole tramonto
+            '<circle class="ksb-anim-twinkle" cx="144" cy="22" r="13" fill="#fb923c"/>' +
+            // Ombrellone
+            '<g class="ksb-anim-sway" transform="translate(56,10)">' +
+            '<line x1="20" y1="12" x2="20" y2="38" stroke="#78350f" stroke-width="2.6"/>' +
+            '<path d="M2 18 C4 4, 36 4, 38 18 Z" fill="#ef4444"/>' +
+            '<path d="M11 18 C13 6, 27 6, 29 18 Z" fill="#ffffff"/>' +
+            '</g>' +
+            // Spiaggia e onde
+            '<path d="M16 48 Q64 41 112 48" stroke="#f59e0b" stroke-width="5" fill="none" stroke-linecap="round" opacity="0.65"/>' +
+            '<path class="ksb-anim-wave" d="M98 46 Q116 40 134 46 T170 46" stroke="#0ea5e9" stroke-width="3" fill="none" stroke-linecap="round"/>' +
+            '</svg>',
+
+        autunno:
+            '<svg viewBox="0 0 180 54" xmlns="http://www.w3.org/2000/svg">' +
+            // Foglie stilizzate fluttuanti
+            '<g class="ksb-anim-float" transform="translate(30,14)"><path d="M12 2 C20 6,22 18,12 26 C2 18,4 6,12 2 Z" fill="#ea580c"/><line x1="12" y1="5" x2="12" y2="28" stroke="#7c2d12" stroke-width="1.5"/></g>' +
+            '<g class="ksb-anim-sway" transform="translate(82,10)"><path d="M14 2 C24 8,26 22,14 32 C2 22,4 8,14 2 Z" fill="#d97706"/><line x1="14" y1="6" x2="14" y2="35" stroke="#78350f" stroke-width="1.6"/></g>' +
+            '<g class="ksb-anim-float" transform="translate(132,16)" style="animation-delay:0.8s"><path d="M10 2 C18 6,18 16,10 24 C2 16,2 6,10 2 Z" fill="#dc2626"/><line x1="10" y1="5" x2="10" y2="26" stroke="#7f1d1d" stroke-width="1.4"/></g>' +
+            '</svg>',
+
+        halloween:
+            '<svg viewBox="0 0 180 54" xmlns="http://www.w3.org/2000/svg">' +
+            // Luna piena
+            '<circle class="ksb-anim-twinkle" cx="34" cy="18" r="11" fill="#fef08a"/>' +
+            // Zucca luminosa
+            '<g class="ksb-anim-float" transform="translate(72,14)">' +
+            '<rect x="14" y="0" width="4" height="7" rx="1.5" fill="#15803d"/>' +
+            '<ellipse cx="16" cy="19" rx="15" ry="13" fill="#f97316"/>' +
+            '<ellipse cx="16" cy="19" rx="9" ry="13" fill="#ea580c" opacity="0.5"/>' +
+            '<polygon points="10,15 14,15 12,19" fill="#fef08a"/>' +
+            '<polygon points="18,15 22,15 20,19" fill="#fef08a"/>' +
+            '<path d="M9 23 Q16 28 23 23" stroke="#fef08a" stroke-width="2" fill="none" stroke-linecap="round"/>' +
+            '</g>' +
+            // Fantasmino simpatico
+            '<g class="ksb-anim-float" transform="translate(128,12)" style="animation-delay:0.6s">' +
+            '<path d="M12 4 C5 4, 2 10, 2 18 V30 L6 26 L10 30 L14 26 L18 30 L22 26 V18 C22 10, 19 4, 12 4 Z" fill="#f8fafc"/>' +
+            '<circle cx="9" cy="14" r="1.8" fill="#0f172a"/><circle cx="15" cy="14" r="1.8" fill="#0f172a"/>' +
+            '</g>' +
+            '</svg>'
+    };
+
+    var THEMES = {
+        natale: {
+            id: 'natale',
+            badge: '🎄 Buone Feste',
+            title: 'Buon Natale da tutto il team Kandor!',
+            subtitle: 'Che sia un periodo sereno e luminoso per te, i tuoi colleghi e la tua famiglia.',
+            particle: 'snow',
+            scene: SCENES.natale,
+            vars: {
+                '--ksb-bg': 'linear-gradient(125deg, rgba(224,242,254,0.92) 0%, rgba(254,226,226,0.88) 52%, rgba(220,252,231,0.90) 100%)',
+                '--ksb-border': 'rgba(248, 113, 113, 0.55)',
+                '--ksb-shadow': 'rgba(220, 38, 38, 0.16)',
+                '--ksb-inner': 'rgba(254, 202, 202, 0.38)',
+                '--ksb-badge-bg': 'rgba(220, 38, 38, 0.12)',
+                '--ksb-badge-fg': '#991b1b',
+                '--ksb-badge-border': 'rgba(220, 38, 38, 0.35)',
+                '--ksb-title': '#7f1d1d',
+                '--ksb-sub': '#14532d',
+                '--ksb-close-fg': '#7f1d1d'
+            }
+        },
+        capodanno: {
+            id: 'capodanno',
+            badge: '🎆 Buon Anno',
+            title: 'Buon Anno Nuovo!',
+            subtitle: 'Ripartiamo insieme con nuova energia, obiettivi chiari e ottimi risultati su Kandor.',
+            particle: 'sparks',
+            scene: SCENES.capodanno,
+            vars: {
+                '--ksb-bg': 'linear-gradient(125deg, rgba(15,23,42,0.92) 0%, rgba(30,41,82,0.90) 55%, rgba(49,46,129,0.88) 100%)',
+                '--ksb-border': 'rgba(250, 204, 21, 0.62)',
+                '--ksb-shadow': 'rgba(30, 41, 59, 0.32)',
+                '--ksb-inner': 'rgba(250, 204, 21, 0.20)',
+                '--ksb-badge-bg': 'rgba(250, 204, 21, 0.18)',
+                '--ksb-badge-fg': '#fde047',
+                '--ksb-badge-border': 'rgba(250, 204, 21, 0.48)',
+                '--ksb-title': '#ffffff',
+                '--ksb-sub': '#e2e8f0',
+                '--ksb-text-glow': 'rgba(15, 23, 42, 0.5)',
+                '--ksb-close-bg': 'rgba(255, 255, 255, 0.16)',
+                '--ksb-close-hover': 'rgba(255, 255, 255, 0.32)',
+                '--ksb-close-fg': '#ffffff',
+                '--ksb-close-border': 'rgba(255, 255, 255, 0.28)'
+            }
+        },
+        inverno: {
+            id: 'inverno',
+            badge: '❄️ Stagione Invernale',
+            title: 'Benvenuto Inverno su Kandor',
+            subtitle: 'Ghiaccio fuori, squadra calda e operativa dentro: buon lavoro a tutto il team!',
+            particle: 'snow',
+            scene: SCENES.inverno,
+            vars: {
+                '--ksb-bg': 'linear-gradient(125deg, rgba(219,239,255,0.90) 0%, rgba(186,226,255,0.84) 50%, rgba(224,242,254,0.92) 100%)',
+                '--ksb-border': 'rgba(96, 165, 250, 0.72)',
+                '--ksb-shadow': 'rgba(37, 99, 235, 0.18)',
+                '--ksb-inner': 'rgba(147, 197, 253, 0.42)',
+                '--ksb-badge-bg': 'rgba(255, 255, 255, 0.76)',
+                '--ksb-badge-fg': '#0369a1',
+                '--ksb-badge-border': 'rgba(56, 189, 248, 0.50)',
+                '--ksb-title': '#0c4a6e',
+                '--ksb-sub': '#1e3a5f',
+                '--ksb-close-fg': '#0c4a6e'
+            }
+        },
+        pasqua: {
+            id: 'pasqua',
+            badge: '🐣 Buona Pasqua',
+            title: 'Buona Pasqua dal team Kandor!',
+            subtitle: 'Ti auguriamo giornate serene, riposo e una splendida primavera.',
+            particle: 'petals',
+            scene: SCENES.pasqua,
+            vars: {
+                '--ksb-bg': 'linear-gradient(125deg, rgba(254,249,195,0.90) 0%, rgba(220,252,231,0.88) 52%, rgba(252,231,243,0.90) 100%)',
+                '--ksb-border': 'rgba(74, 222, 128, 0.62)',
+                '--ksb-shadow': 'rgba(22, 163, 74, 0.14)',
+                '--ksb-inner': 'rgba(253, 224, 71, 0.25)',
+                '--ksb-badge-bg': 'rgba(255, 255, 255, 0.78)',
+                '--ksb-badge-fg': '#15803d',
+                '--ksb-badge-border': 'rgba(74, 222, 128, 0.50)',
+                '--ksb-title': '#14532d',
+                '--ksb-sub': '#3f6212',
+                '--ksb-close-fg': '#14532d'
+            }
+        },
+        primavera: {
+            id: 'primavera',
+            badge: '🌸 Primavera',
+            title: 'È arrivata la Primavera!',
+            subtitle: 'Giornate più lunghe e nuova energia per affrontare al meglio tutti i cantieri.',
+            particle: 'petals',
+            scene: SCENES.primavera,
+            vars: {
+                '--ksb-bg': 'linear-gradient(125deg, rgba(252,231,243,0.90) 0%, rgba(224,242,254,0.86) 52%, rgba(220,252,231,0.90) 100%)',
+                '--ksb-border': 'rgba(244, 114, 182, 0.52)',
+                '--ksb-shadow': 'rgba(219, 39, 119, 0.14)',
+                '--ksb-inner': 'rgba(251, 207, 232, 0.35)',
+                '--ksb-badge-bg': 'rgba(255, 255, 255, 0.78)',
+                '--ksb-badge-fg': '#be185d',
+                '--ksb-badge-border': 'rgba(244, 114, 182, 0.45)',
+                '--ksb-title': '#831843',
+                '--ksb-sub': '#1e3a5f',
+                '--ksb-close-fg': '#831843'
+            }
+        },
+        estate: {
+            id: 'estate',
+            badge: '☀️ Estate',
+            title: 'Buona Estate su Kandor!',
+            subtitle: 'Sole, idratazione e massima attenzione sul lavoro: buona stagione a tutta la squadra.',
+            particle: 'sun',
+            scene: SCENES.estate,
+            vars: {
+                '--ksb-bg': 'linear-gradient(125deg, rgba(254,249,195,0.92) 0%, rgba(186,230,253,0.88) 55%, rgba(165,243,252,0.92) 100%)',
+                '--ksb-border': 'rgba(56, 189, 248, 0.65)',
+                '--ksb-shadow': 'rgba(2, 132, 199, 0.18)',
+                '--ksb-inner': 'rgba(253, 224, 71, 0.28)',
+                '--ksb-badge-bg': 'rgba(255, 255, 255, 0.80)',
+                '--ksb-badge-fg': '#0369a1',
+                '--ksb-badge-border': 'rgba(14, 165, 233, 0.48)',
+                '--ksb-title': '#0c4a6e',
+                '--ksb-sub': '#155e75',
+                '--ksb-close-fg': '#0c4a6e'
+            }
+        },
+        ferragosto: {
+            id: 'ferragosto',
+            badge: '🏖️ Ferragosto',
+            title: 'Buon Ferragosto dal team Kandor!',
+            subtitle: 'Buon riposo a chi è in ferie e un grazie speciale a chi mantiene attivi i servizi.',
+            particle: 'sun',
+            scene: SCENES.ferragosto,
+            vars: {
+                '--ksb-bg': 'linear-gradient(125deg, rgba(255,237,213,0.92) 0%, rgba(254,215,170,0.88) 48%, rgba(186,230,253,0.90) 100%)',
+                '--ksb-border': 'rgba(251, 146, 60, 0.62)',
+                '--ksb-shadow': 'rgba(234, 88, 12, 0.16)',
+                '--ksb-inner': 'rgba(253, 186, 116, 0.35)',
+                '--ksb-badge-bg': 'rgba(255, 255, 255, 0.80)',
+                '--ksb-badge-fg': '#c2410c',
+                '--ksb-badge-border': 'rgba(251, 146, 60, 0.50)',
+                '--ksb-title': '#7c2d12',
+                '--ksb-sub': '#1e3a5f',
+                '--ksb-close-fg': '#7c2d12'
+            }
+        },
+        autunno: {
+            id: 'autunno',
+            badge: '🍂 Autunno',
+            title: 'Benvenuto Autunno!',
+            subtitle: 'Nuova stagione operativa: concentrazione, organizzazione e ottimo lavoro di squadra.',
+            particle: 'leaves',
+            scene: SCENES.autunno,
+            vars: {
+                '--ksb-bg': 'linear-gradient(125deg, rgba(255,237,213,0.92) 0%, rgba(254,243,199,0.88) 52%, rgba(254,226,226,0.88) 100%)',
+                '--ksb-border': 'rgba(217, 119, 6, 0.55)',
+                '--ksb-shadow': 'rgba(180, 83, 9, 0.16)',
+                '--ksb-inner': 'rgba(251, 191, 36, 0.28)',
+                '--ksb-badge-bg': 'rgba(255, 255, 255, 0.78)',
+                '--ksb-badge-fg': '#b45309',
+                '--ksb-badge-border': 'rgba(217, 119, 6, 0.45)',
+                '--ksb-title': '#78350f',
+                '--ksb-sub': '#7c2d12',
+                '--ksb-close-fg': '#78350f'
+            }
+        },
+        halloween: {
+            id: 'halloween',
+            badge: '🎃 Halloween',
+            title: 'Dolcetto o scherzetto? Buon Halloween!',
+            subtitle: 'Niente spaventi sulle scadenze: su Kandor è tutto sotto controllo.',
+            particle: 'sparks',
+            scene: SCENES.halloween,
+            vars: {
+                '--ksb-bg': 'linear-gradient(125deg, rgba(30,27,75,0.92) 0%, rgba(76,29,149,0.88) 55%, rgba(124,45,18,0.88) 100%)',
+                '--ksb-border': 'rgba(251, 146, 60, 0.65)',
+                '--ksb-shadow': 'rgba(76, 29, 149, 0.30)',
+                '--ksb-inner': 'rgba(251, 146, 60, 0.22)',
+                '--ksb-badge-bg': 'rgba(251, 146, 60, 0.22)',
+                '--ksb-badge-fg': '#fdba74',
+                '--ksb-badge-border': 'rgba(251, 146, 60, 0.50)',
+                '--ksb-title': '#ffffff',
+                '--ksb-sub': '#fed7aa',
+                '--ksb-text-glow': 'rgba(15, 23, 42, 0.5)',
+                '--ksb-close-bg': 'rgba(255, 255, 255, 0.16)',
+                '--ksb-close-hover': 'rgba(255, 255, 255, 0.30)',
+                '--ksb-close-fg': '#ffffff',
+                '--ksb-close-border': 'rgba(255, 255, 255, 0.28)'
+            }
+        }
+    };
+
+    function detectSeasonalTheme(now) {
+        var y = now.getFullYear();
+        var m = now.getMonth() + 1; // 1..12
+        var d = now.getDate();
+
+        // Natale: 8 Dic - 26 Dic
+        if (m === 12 && d >= 8 && d <= 26) return THEMES.natale;
+        // Capodanno / Epifania: 27 Dic - 6 Gen
+        if ((m === 12 && d >= 27) || (m === 1 && d <= 6)) return THEMES.capodanno;
+        // Inverno / Ghiaccio: 7 Gen - 28/29 Feb
+        if ((m === 1 && d >= 7) || m === 2) return THEMES.inverno;
+
+        // Pasqua: da 7 giorni prima fino a Pasquetta (+1)
+        var easter = getEasterDate(y);
+        var diffEaster = dayOfYear(now) - dayOfYear(easter);
+        if (diffEaster >= -7 && diffEaster <= 1) return THEMES.pasqua;
+
+        // Primavera: 20 Mar - 10 Apr
+        if ((m === 3 && d >= 20) || (m === 4 && d <= 10)) return THEMES.primavera;
+        // Estate: 21 Giu - 31 Lug
+        if ((m === 6 && d >= 21) || m === 7) return THEMES.estate;
+        // Ferragosto: 1 Ago - 20 Ago
+        if (m === 8 && d <= 20) return THEMES.ferragosto;
+        // Autunno: 22 Set - 10 Ott
+        if ((m === 9 && d >= 22) || (m === 10 && d <= 10)) return THEMES.autunno;
+        // Halloween: 25 Ott - 2 Nov
+        if ((m === 10 && d >= 25) || (m === 11 && d <= 2)) return THEMES.halloween;
+
+        return null;
+    }
+
+    var rafId = null;
+    function startParticles(canvas, mode) {
+        if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
+        if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+        var ctx = canvas.getContext('2d');
+        if (!ctx) return;
+
+        function resize() {
+            var rect = canvas.getBoundingClientRect();
+            canvas.width = Math.max(1, Math.floor(rect.width));
+            canvas.height = Math.max(1, Math.floor(rect.height));
+        }
+        resize();
+        window.addEventListener('resize', resize);
+
+        var count = mode === 'sparks' ? 28 : 34;
+        var particles = [];
+        for (var i = 0; i < count; i++) {
+            particles.push({
+                x: Math.random() * canvas.width,
+                y: Math.random() * canvas.height,
+                r: 1.5 + Math.random() * 3.2,
+                vx: (Math.random() - 0.5) * (mode === 'leaves' ? 0.9 : 0.5),
+                vy: mode === 'sparks' ? (-0.35 - Math.random() * 0.6) : (0.35 + Math.random() * 0.75),
+                a: 0.35 + Math.random() * 0.6,
+                phase: Math.random() * Math.PI * 2,
+                color: mode === 'petals'
+                    ? ['#f9a8d4', '#fbcfe8', '#fde047', '#ffffff'][i % 4]
+                    : mode === 'leaves'
+                    ? ['#ea580c', '#d97706', '#dc2626', '#f59e0b'][i % 4]
+                    : mode === 'sparks'
+                    ? ['#fde047', '#38bdf8', '#f472b6', '#fb923c'][i % 4]
+                    : mode === 'sun'
+                    ? ['#fef08a', '#ffffff', '#7dd3fc'][i % 3]
+                    : '#ffffff'
+            });
+        }
+
+        function tick() {
+            if (document.hidden) {
+                rafId = requestAnimationFrame(tick);
+                return;
+            }
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            for (var i = 0; i < particles.length; i++) {
+                var p = particles[i];
+                p.phase += 0.03;
+                p.x += p.vx + Math.sin(p.phase) * 0.3;
+                p.y += p.vy;
+
+                if (p.y > canvas.height + 6) { p.y = -6; p.x = Math.random() * canvas.width; }
+                if (p.y < -6) { p.y = canvas.height + 6; p.x = Math.random() * canvas.width; }
+                if (p.x > canvas.width + 6) p.x = -6;
+                if (p.x < -6) p.x = canvas.width + 6;
+
+                ctx.save();
+                ctx.globalAlpha = p.a;
+                ctx.fillStyle = p.color;
+                if (mode === 'petals' || mode === 'leaves') {
+                    ctx.translate(p.x, p.y);
+                    ctx.rotate(p.phase);
+                    ctx.beginPath();
+                    ctx.ellipse(0, 0, p.r * 1.4, p.r * 0.75, 0, 0, Math.PI * 2);
+                    ctx.fill();
+                } else {
+                    ctx.beginPath();
+                    ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+                ctx.restore();
+            }
+            rafId = requestAnimationFrame(tick);
+        }
+        rafId = requestAnimationFrame(tick);
+    }
+
+    function renderBanner(theme, isPreview) {
+        var wrap = document.getElementById('kandor-seasonal-banner-wrap');
+        var pill = document.getElementById('kandor-seasonal-banner');
+        var canvas = document.getElementById('kandor-seasonal-canvas');
+        var badge = document.getElementById('ksb-badge');
+        var title = document.getElementById('ksb-title');
+        var subtitle = document.getElementById('ksb-subtitle');
+        var scene = document.getElementById('ksb-scene');
+        var closeBtn = document.getElementById('ksb-close-btn');
+        if (!wrap || !pill) return;
+
+        // Reset variabili custom prima di applicare quelle del tema
+        var resetKeys = [
+            '--ksb-bg','--ksb-border','--ksb-shadow','--ksb-inner',
+            '--ksb-badge-bg','--ksb-badge-fg','--ksb-badge-border',
+            '--ksb-title','--ksb-sub','--ksb-text-glow',
+            '--ksb-close-bg','--ksb-close-hover','--ksb-close-fg','--ksb-close-border'
+        ];
+        resetKeys.forEach(function(k) { pill.style.removeProperty(k); });
+        Object.keys(theme.vars).forEach(function(k) {
+            pill.style.setProperty(k, theme.vars[k]);
+        });
+
+        badge.textContent = theme.badge;
+        title.textContent = theme.title;
+        subtitle.textContent = theme.subtitle;
+        scene.innerHTML = theme.scene;
+
+        wrap.classList.remove('ksb-hiding');
+        wrap.classList.add('ksb-visible');
+
+        startParticles(canvas, theme.particle);
+
+        var now = new Date();
+        // Per Capodanno a fine Dicembre usa l'anno entrante come chiave unica
+        var dismissYear = (theme.id === 'capodanno' && now.getMonth() === 11) ? now.getFullYear() + 1 : now.getFullYear();
+        var storageKey = 'kandor_seasonal_banner_dismissed_' + theme.id + '_' + dismissYear;
+
+        closeBtn.onclick = function() {
+            if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
+            if (!isPreview) {
+                try { localStorage.setItem(storageKey, '1'); } catch (e) {}
+            }
+            wrap.classList.add('ksb-hiding');
+            setTimeout(function() {
+                wrap.classList.remove('ksb-visible', 'ksb-hiding');
+            }, 340);
+        };
+    }
+
+    function init() {
+        var params = new URLSearchParams(window.location.search);
+        var previewParam = (params.get('banner_preview') || '').toLowerCase().trim();
+        var isPreview = Boolean(previewParam && THEMES[previewParam]);
+
+        var theme = isPreview ? THEMES[previewParam] : detectSeasonalTheme(new Date());
+        if (!theme) return;
+
+        if (!isPreview) {
+            var now = new Date();
+            var dismissYear = (theme.id === 'capodanno' && now.getMonth() === 11) ? now.getFullYear() + 1 : now.getFullYear();
+            var storageKey = 'kandor_seasonal_banner_dismissed_' + theme.id + '_' + dismissYear;
+            try {
+                if (localStorage.getItem(storageKey) === '1') return;
+            } catch (e) {}
+        }
+
+        renderBanner(theme, isPreview);
+
+        // In modalità anteprima (?banner_preview=...) mostra switcher rapido per testare tutti i 9 temi
+        if (isPreview) {
+            var bar = document.getElementById('ksb-preview-bar');
+            if (bar) {
+                bar.style.display = 'flex';
+                bar.innerHTML = '<span style="font-weight:700; color:#38bdf8;">👁️ Anteprima Banner Stagionale:</span>';
+                Object.keys(THEMES).forEach(function(key) {
+                    var btn = document.createElement('button');
+                    btn.type = 'button';
+                    btn.textContent = THEMES[key].badge;
+                    if (key === theme.id) btn.className = 'active';
+                    btn.onclick = function() {
+                        bar.querySelectorAll('button').forEach(function(b) { b.classList.remove('active'); });
+                        btn.classList.add('active');
+                        renderBanner(THEMES[key], true);
+                    };
+                    bar.appendChild(btn);
+                });
+            }
+        }
+    }
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', init);
+    } else {
+        init();
+    }
+})();
+</script>
