@@ -254,6 +254,11 @@
             <p>Riservata a <strong>Gian Carlo Serra</strong>: il tuo account Programmatore visualizza sempre tutte le {{ totale_sezioni }} sezioni. Qui puoi abilitare o nascondere con 1 click le sezioni per ogni singolo Responsabile.</p>
         </div>
         <div style="display:flex; gap:10px; flex-wrap:wrap;">
+            {% if request.GET.banner_preview %}
+            <a href="{{ request.path }}" class="ga-btn ga-btn-danger" title="Esci dalla modalità anteprima dei banner stagionali">✕ Chiudi Anteprima Banner</a>
+            {% else %}
+            <a href="?banner_preview=natale" class="ga-btn ga-btn-primary" title="Apri la barra di anteprima per visualizzare tutti i 9 banner stagionali animati">🎨 Anteprima Banner Stagionali</a>
+            {% endif %}
             <a href="/admin/" class="ga-btn ga-btn-amber">🏠 Torna alla Dashboard Completa</a>
         </div>
     </div>
